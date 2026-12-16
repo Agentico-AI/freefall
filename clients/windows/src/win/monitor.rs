@@ -62,7 +62,13 @@ fn forward(e: Option<UserEvent>) {
     }
 }
 
+static TRACED_KB: AtomicBool = AtomicBool::new(false);
+static TRACED_MS: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if !TRACED_KB.swap(true, Ordering::Relaxed) {
+        crate::trace("hooks: first keyboard callback");
+    }
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -76,6 +82,9 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 }
 
 unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if !TRACED_MS.swap(true, Ordering::Relaxed) {
+        crate::trace("hooks: first mouse callback");
+    }
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };

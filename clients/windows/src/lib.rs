@@ -55,6 +55,13 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// `FREEFALL_TRACE=1`: startup checkpoints on stderr (no content, no keys).
+pub fn trace(step: &str) {
+    if std::env::var_os("FREEFALL_TRACE").is_some_and(|v| v == "1") {
+        eprintln!("trace: {step}");
+    }
+}
+
 /// How long the consent prompt waits for a person before it counts as No.
 pub const CONSENT_TIMEOUT_S: u64 = 60;
 
@@ -103,10 +110,13 @@ pub fn main() -> i32 {
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     use freefall_client_core::protocol::Mode;
+    trace("init");
     win::init()?;
+    trace("init done; starting the hooks");
     // The hooks run first: Esc twice works from the start, and the consent
     // prompt can tell a person's Yes from a program's.
     let monitor = win::monitor::Monitor::start()?;
+    trace("hooks started");
     let mut a = a.clone();
     let target = if a.mode.posts_nothing() {
         a.private.as_deref().map(win::find_target).transpose()?
@@ -134,17 +144,30 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     {
         win::input::bring_to_front(t)?;
     }
+    trace("target resolved; starting capture and UI Automation");
     let backends = win::backends(target, a.mode == Mode::Background)?;
+    trace("backends ready");
     let live = !a.mode.posts_nothing();
-    let overlay = win::overlay::Overlay::start(live, a.private.clone())?;
+    // FREEFALL_NO_OVERLAY=1 runs without the ring and banner (diagnostics).
+    let overlay = if std::env::var_os("FREEFALL_NO_OVERLAY").is_some_and(|v| v == "1") {
+        trace("overlay skipped");
+        None
+    } else {
+        trace("starting the overlay");
+        let o = win::overlay::Overlay::start(live, a.private.clone())?;
+        trace("overlay started");
+        Some(o)
+    };
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
-        overlay: Some(overlay.sink()),
+        overlay: overlay.as_ref().map(|o| o.sink()),
     };
+    trace("connecting to the brain");
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
+    trace("run ended");
     // Leave the last banner (done, paused or stopped) up for a moment.
     std::thread::sleep(std::time::Duration::from_millis(1500));
     drop(overlay);

@@ -169,9 +169,13 @@ unsafe fn run(rx: Receiver<OverlayEvent>, ready: &Sender<Result<u32, String>>, l
             ..Default::default()
         };
         // 0 also when already registered by an earlier overlay: fine.
+        crate::trace("overlay: register class");
         RegisterClassW(&class);
+        crate::trace("overlay: create ring");
         let ring = popup(module)?;
+        crate::trace("overlay: create banner");
         let banner = popup(module)?;
+        crate::trace("overlay: windows created");
         PAINT.with(|p| {
             let mut p = p.borrow_mut();
             p.ring = ring.0 as isize;
@@ -183,6 +187,7 @@ unsafe fn run(rx: Receiver<OverlayEvent>, ready: &Sender<Result<u32, String>>, l
             match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
                 Pumped::Message if msg.hwnd.is_invalid() && msg.message == WAKE => {
                     while let Ok(e) = rx.try_recv() {
+                        crate::trace("overlay: apply");
                         let work = primary_work();
                         apply(ring, banner, &decide::view(&e, live, app, work), work);
                     }
@@ -244,6 +249,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // SAFETY: default handling for everything else.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
+    crate::trace("overlay: paint");
     PAINT.with(|p| {
         let mut p = p.borrow_mut();
         // SAFETY: a WM_PAINT on this thread's own window.

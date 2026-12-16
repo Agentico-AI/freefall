@@ -246,6 +246,9 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 
 impl WinInput {
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
+        // Cleared first, before any check: a press during the checks below
+        // still stops the batch.
+        super::monitor::USER_PRESSED.store(false, std::sync::atomic::Ordering::SeqCst);
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
@@ -284,7 +287,6 @@ impl WinInput {
         // key or click stops it (the hooks set USER_PRESSED), keys need the
         // target in front, and a press needs the target under the pointer.
         // Cut short, held input is let go of. Not Private mode: only the stop.
-        super::monitor::USER_PRESSED.store(false, std::sync::atomic::Ordering::SeqCst);
         let stop = || super::monitor::USER_PRESSED.load(std::sync::atomic::Ordering::SeqCst);
         // SAFETY (both): plain reads; the windows are checked against the target.
         let keys_ok = || target.is_none_or(|t| owned_by(unsafe { GetForegroundWindow() }, t));

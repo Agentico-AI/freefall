@@ -263,18 +263,27 @@ pub fn send_guarded(
     keys_ok: &dyn Fn() -> bool,
     press_ok: &dyn Fn() -> bool,
 ) -> usize {
+    let releases = |rs: &[Record]| {
+        rs.iter().all(|r| match r {
+            Record::Key { flags, .. } => flags & 0x0002 != 0,
+            Record::Mouse { flags, .. } => flags & (0x0004 | 0x0010 | 0x0040) != 0 && !presses(r),
+            Record::Sleep { .. } => true,
+        })
+    };
     let mut sent = 0;
     while sent < records.len() {
-        if stop() {
+        let rest = &records[sent..];
+        // A stop ends everything except letting go: releases always go out.
+        if stop() && !releases(&rest[..1]) {
             return sent;
         }
-        let rest = &records[sent..];
         let slice = match rest[0] {
             Record::Key { .. } => {
+                let stopped = stop();
                 let n = rest
                     .iter()
                     .take(KEY_SLICE)
-                    .take_while(|r| matches!(r, Record::Key { .. }))
+                    .take_while(|r| matches!(r, Record::Key { .. }) && (!stopped || releases(std::slice::from_ref(*r))))
                     .count();
                 let releases_only = rest[..n]
                     .iter()
@@ -354,11 +363,15 @@ pub fn drive(
         if sent < batch.len() {
             let mut release = dangling;
             release.extend(release_records(held, screen, layout));
-            held.clear();
-            if !release.is_empty() {
-                send(&release);
+            // Forget what is held only once Windows took every release; if
+            // not, the next stop, takeover or exit tries again.
+            if release.is_empty() || send(&release) >= release.len() {
+                held.clear();
             }
-            return Err("input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into());
+            return Err(
+                "input: cut short (a person took over, the app lost the front, or Windows blocked it); held keys released"
+                    .into(),
+            );
         }
         i = end;
     }
@@ -904,14 +917,27 @@ mod tests {
         assert_eq!(all, 80);
         assert!(calls.iter().all(|n| *n <= KEY_SLICE), "{calls:?}");
 
-        // A person presses a key after the second slice: nothing more goes out.
-        let polls = std::cell::Cell::new(0);
-        let stop = || {
-            polls.set(polls.get() + 1);
-            polls.get() > 2
-        };
-        let sent = send_guarded(&text, &mut |r| r.len(), &stop, &|| true, &|| true);
+        // A person presses a key after the second slice: no more key downs
+        // go out (only the key up that pairs with the last one, if any).
+        let out = std::cell::Cell::new(0);
+        let stop = || out.get() >= 2 * KEY_SLICE;
+        let sent = send_guarded(
+            &text,
+            &mut |r| {
+                out.set(out.get() + r.len());
+                r.len()
+            },
+            &stop,
+            &|| true,
+            &|| true,
+        );
         assert_eq!(sent, 2 * KEY_SLICE);
+
+        // Stopped: releases still go out (a key or button is never left down).
+        let mixed = [key(true), key(false), key(true)];
+        assert_eq!(send_guarded(&mixed, &mut |r| r.len(), &|| true, &|| true, &|| true), 1);
+        let mouse_up = [Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0x0004 }];
+        assert_eq!(send_guarded(&mouse_up, &mut |r| r.len(), &|| true, &|| false, &|| false), 1);
 
         // The target lost the front: no key goes out, but releases still do.
         assert_eq!(send_guarded(&text, &mut |r| r.len(), &|| false, &|| false, &|| true), 0);
