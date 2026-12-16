@@ -117,11 +117,15 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 
-/// Brain errors after which the task can never run, so the client says why
-/// at once instead of waiting out the budget: the scripted Demo model asked to
-/// drive or act (`dry_run_only`), a provider with no key, or a crashed task.
+/// Whether a brain error ends the task, so the client says why at once
+/// instead of waiting out the budget. Only voice input hiccups (no speech
+/// heard, still transcribing) and a failed paste leave the task running.
+/// Every other error ends it: a refusal such as the scripted Demo model asked
+/// to drive (`dry_run_only`), a missing key, a crash, or a task that finished
+/// badly, which the brain reports with its status as the code (stuck,
+/// stopped, timeout).
 fn ends_task(code: &str) -> bool {
-    matches!(code, "dry_run_only" | "missing_key" | "task")
+    !(code.starts_with("audio") || code == "insert")
 }
 
 /// The binaries' exit code for a run: 0 when the task finished (or there was
@@ -400,8 +404,10 @@ mod tests {
             outcome,
             Err("the brain refused the task (dry_run_only): The Demo model runs in dry-run only.".into())
         );
-        // A passing error (no speech heard) does not end the task.
-        assert!(!ends_task("audio"));
+        // A task that ended badly is reported with its status as the code.
+        assert!(ends_task("stuck") && ends_task("dry_run_only") && ends_task("missing_key"));
+        // Passing errors (no speech heard, a paste that failed) do not end it.
+        assert!(!ends_task("audio") && !ends_task("audio_empty") && !ends_task("insert"));
     }
 
     #[test]

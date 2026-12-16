@@ -277,3 +277,38 @@ fn the_real_brain_refuses_a_client_without_its_token() {
     let err = WsTransport::connect_with_token(&b.url, &wrong, Duration::from_secs(5)).err().unwrap();
     assert!(err.contains("refused this client's token"), "{err}");
 }
+
+/// The scripted Demo model never drives: the real brain refuses it, and the
+/// refusal reaches the client as an error event it can show, not silence.
+/// Fake backends: nothing is posted to the OS.
+#[test]
+fn the_real_brain_refuses_the_scripted_demo_in_drive_and_says_so() {
+    let Some(b) = brain() else { return };
+    let (backends, h) = fakes::backends(Some(APP));
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let t = WsTransport::connect_with_token(&b.url, TEST_TOKEN, Duration::from_secs(5)).unwrap();
+    let mut c = Client::new(cfg, t, backends);
+    c.start(Duration::from_secs(5)).unwrap();
+    c.capture_once().unwrap();
+    c.send_text("type a sentence").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut seen = Vec::new();
+    let mut refusal = None;
+    while Instant::now() < deadline && refusal.is_none() {
+        match c.pump(Duration::from_millis(100)).unwrap() {
+            Some(BrainEvent::Error(e)) => refusal = Some(e),
+            Some(other) => seen.push(format!("{other:?}")),
+            None => {}
+        }
+    }
+    let e = refusal.unwrap_or_else(|| panic!("no error event; saw {seen:?} log {:?}", c.log));
+    assert_eq!(e.code, "dry_run_only", "{e:?}");
+    assert!(h.posted.borrow().is_empty(), "nothing was posted");
+}
