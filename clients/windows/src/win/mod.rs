@@ -6,6 +6,7 @@ pub mod capture;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod overlay;
 pub mod probe;
 
 use freefall_client_core::backend::Backends;

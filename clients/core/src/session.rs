@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::overlay::{self, Highlight, OverlayEvent, OverlaySink};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
@@ -77,6 +78,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Where the next action lands, for the on-screen highlight (local only).
+    overlay: Option<OverlaySink>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -106,6 +109,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            overlay: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -445,6 +449,8 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
+        let rect = line.point().and_then(|(x, y)| overlay::point_rect(&mapping, x, y));
+        self.highlight(rect, &line);
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
@@ -492,6 +498,27 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// The on-screen overlay: told where each command lands before it runs
+    /// (dry-run too), and when the user stops or takes over.
+    pub fn set_overlay(&mut self, sink: OverlaySink) {
+        self.overlay = Some(sink);
+    }
+
+    pub fn show(&mut self, e: OverlayEvent) {
+        if let Some(sink) = self.overlay.as_mut() {
+            sink(e);
+        }
+    }
+
+    fn highlight(&mut self, rect: Option<[f64; 4]>, line: &Line) {
+        let live = !self.cfg.mode.posts_nothing();
+        self.show(OverlayEvent::Target(Highlight {
+            rect,
+            label: overlay::label(line),
+            live,
+        }));
     }
 
     /// Feed everything the user did since the last poll to the session.
@@ -586,6 +613,8 @@ impl<T: Transport> Client<T> {
                     .into(),
             );
         }
+        let rect = overlay::element_rect(&m, current.x, current.y, current.w, current.h);
+        self.highlight(Some(rect), line);
         let read_back = json!({ "role": current.role, "title": current.title, "label": current.label });
         if self.cfg.mode == Mode::DryRun {
             let verb = match action {
@@ -618,6 +647,11 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.show(if d == Decision::KillAll {
+            OverlayEvent::Stopped
+        } else {
+            OverlayEvent::Paused
+        });
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();

@@ -899,3 +899,68 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let once = ["key_down shift", "key_up shift"];
     assert_eq!(posted, [once, once].concat(), "never `press a`");
 }
+
+#[test]
+fn a_dry_run_highlights_every_planned_target_and_posts_nothing() {
+    use freefall_client_core::overlay::OverlayEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (mut c, mut brain, h) = session(Mode::DryRun, false);
+    let seen: Rc<RefCell<Vec<OverlayEvent>>> = Rc::default();
+    let sink = seen.clone();
+    c.set_overlay(Box::new(move |e| sink.borrow_mut().push(e)));
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect(ev::FRAME_META);
+    brain.say(
+        ev::COMMANDS,
+        json!({"frame_seq": 1, "cmds": [
+            {"cmd_id": "c1", "line": "click 640 360"},
+            {"cmd_id": "c2", "line": "type \"a private note\""},
+            {"cmd_id": "c3", "line": "say done"}
+        ]}),
+    );
+    c.pump(T).unwrap();
+    let results = brain.expect(ev::COMMAND_RESULTS)["results"].take();
+    assert!(results.as_array().unwrap().iter().all(|r| r["ok"] == true), "{results}");
+    assert!(h.posted.borrow().is_empty(), "dry-run posts nothing");
+
+    let seen = seen.borrow();
+    let targets: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            OverlayEvent::Target(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets.len(), 2, "one highlight per input line, none for say: {seen:?}");
+    assert_eq!(targets[0].label, "click");
+    assert!(!targets[0].live, "dry-run highlights say they are not live");
+    let r = targets[0].rect.expect("a click has a target box");
+    assert!(r[2] > 0.0 && r[3] > 0.0);
+    assert_eq!(targets[1].label, "type (14 characters)");
+    assert!(targets[1].rect.is_none(), "typing has no point");
+    assert!(seen.iter().all(|e| !format!("{e:?}").contains("private")), "typed text never reaches the overlay");
+}
+
+#[test]
+fn escape_twice_tells_the_overlay_everything_stopped() {
+    use freefall_client_core::overlay::OverlayEvent;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let (mut c, _brain, _h) = session(Mode::DryRun, false);
+    let seen: Rc<RefCell<Vec<OverlayEvent>>> = Rc::default();
+    let sink = seen.clone();
+    c.set_overlay(Box::new(move |e| sink.borrow_mut().push(e)));
+    for t in [0.0, 0.3] {
+        c.on_user_event(UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            ours: false,
+            t,
+        })
+        .unwrap();
+    }
+    assert_eq!(seen.borrow().last(), Some(&OverlayEvent::Stopped));
+}

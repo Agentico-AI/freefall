@@ -16,6 +16,9 @@
 //!   modifier is held ([`keys`], `safety::tag_book`).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
+//! - overlay: a click-through ring around the next target and a banner
+//!   (dry run or live, what is next, Esc twice to stop), left out of screen
+//!   capture ([`overlay`], `win::overlay`).
 //!
 //! Everything that decides something is OS-neutral and tested on any OS.
 //! The `win` module only calls the Windows APIs and is compiled on Windows
@@ -25,6 +28,7 @@ pub mod background;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod overlay;
 pub mod uia;
 pub mod winlist;
 
@@ -79,13 +83,20 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
+    let live = !a.mode.posts_nothing();
+    let overlay = win::overlay::Overlay::start(live, a.private.clone())?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        overlay: Some(overlay.sink()),
     };
-    runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
+    let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
+    // Leave the last banner (done, paused or stopped) up for a moment.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    drop(overlay);
+    result
 }
 
 #[cfg(not(windows))]
@@ -93,6 +104,7 @@ fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        overlay: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
