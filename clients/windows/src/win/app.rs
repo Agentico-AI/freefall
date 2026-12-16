@@ -342,7 +342,7 @@ fn build_main(main: HWND) {
         main,
         w!("EDIT"),
         "",
-        WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32) | WS_TABSTOP,
         WS_EX_CLIENTEDGE,
         [m, 34, inner, 64],
         ID_TASK,
@@ -634,6 +634,10 @@ fn start_task() {
                 }
             },
             Some(stop),
+            Some(Box::new(move |label: &str| {
+                let verb = if live { "Next" } else { "Would" };
+                post(UiMsg::Line(format!("{verb}: {label}")));
+            })),
         );
         post(UiMsg::TaskEnded(result));
     });
@@ -664,7 +668,7 @@ fn drain_inbox() {
                     a.brain = Some(b);
                     a.brain_starting = false;
                 });
-                say(&format!("The brain is ready ({label})."));
+                say(&format!("The brain is ready: {label}."));
                 update_brain_label();
             }
             UiMsg::BrainFailed(e) => {
@@ -783,6 +787,19 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_WAKE => {
             drain_inbox();
             LRESULT(0)
+        }
+        WM_CTLCOLORSTATIC => {
+            // Labels, radio buttons and the read-only log on the window's own
+            // colour, not grey bars.
+            // SAFETY: the DC Windows passes for this paint.
+            unsafe {
+                let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+                windows::Win32::Graphics::Gdi::SetBkColor(
+                    hdc,
+                    windows::Win32::Foundation::COLORREF(windows::Win32::Graphics::Gdi::GetSysColor(COLOR_WINDOW)),
+                );
+                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+            }
         }
         WM_COMMAND => {
             let id = (wparam.0 & 0xffff) as i32;
@@ -990,6 +1007,19 @@ fn save_from_settings() {
 
 unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_CTLCOLORSTATIC => {
+            // Labels, radio buttons and the read-only log on the window's own
+            // colour, not grey bars.
+            // SAFETY: the DC Windows passes for this paint.
+            unsafe {
+                let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+                windows::Win32::Graphics::Gdi::SetBkColor(
+                    hdc,
+                    windows::Win32::Foundation::COLORREF(windows::Win32::Graphics::Gdi::GetSysColor(COLOR_WINDOW)),
+                );
+                LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
+            }
+        }
         WM_COMMAND => {
             match (wparam.0 & 0xffff) as i32 {
                 ID_SAVE => save_from_settings(),

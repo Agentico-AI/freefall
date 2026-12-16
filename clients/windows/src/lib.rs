@@ -123,7 +123,7 @@ pub fn main() -> i32 {
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
         eprintln!("{}", disclosure(&a));
-        real(&a, print, None)
+        real(&a, print, None, None)
     };
     runner::exit_code(result)
 }
@@ -131,11 +131,34 @@ pub fn main() -> i32 {
 /// A Stop request from the app's own button: seen like Esc twice.
 pub type StopFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
 
+/// Each step as it is shown, by its content-free label ("click", "type (5
+/// characters)"), so the app can say what a run does while it runs.
+pub type StepSink = Box<dyn FnMut(&str)>;
+
+/// Also tell `steps` about every target the overlay shows.
+pub fn with_steps(
+    mut sink: freefall_client_core::overlay::OverlaySink,
+    steps: Option<StepSink>,
+) -> freefall_client_core::overlay::OverlaySink {
+    let Some(mut steps) = steps else { return sink };
+    Box::new(move |e| {
+        if let freefall_client_core::overlay::OverlayEvent::Target(h) = &e {
+            steps(&h.label);
+        }
+        sink(e)
+    })
+}
+
 /// One run with the real Windows backends: the command line's `--mode` run
 /// and the app's Start button both come here. `stop`, when set, stops the
 /// run exactly as Esc pressed twice does.
 #[cfg(windows)]
-pub fn real(a: &Args, output: impl FnMut(String), stop: Option<StopFlag>) -> Result<(), String> {
+pub fn real(
+    a: &Args,
+    output: impl FnMut(String),
+    stop: Option<StopFlag>,
+    steps: Option<StepSink>,
+) -> Result<(), String> {
     use freefall_client_core::protocol::Mode;
     trace("init");
     win::init()?;
@@ -199,7 +222,7 @@ pub fn real(a: &Args, output: impl FnMut(String), stop: Option<StopFlag>) -> Res
             }
             events
         }),
-        overlay: overlay.as_ref().map(|o| dwell(o.sink(), live)),
+        overlay: overlay.as_ref().map(|o| dwell(with_steps(o.sink(), steps), live)),
     };
     trace("connecting to the brain");
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
@@ -211,7 +234,7 @@ pub fn real(a: &Args, output: impl FnMut(String), stop: Option<StopFlag>) -> Res
 }
 
 #[cfg(not(windows))]
-pub fn real(_: &Args, _: impl FnMut(String), _: Option<StopFlag>) -> Result<(), String> {
+pub fn real(_: &Args, _: impl FnMut(String), _: Option<StopFlag>, _: Option<StepSink>) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),

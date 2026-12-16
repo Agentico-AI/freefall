@@ -23,6 +23,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(45);
 pub struct Brain {
     child: Child,
     job: HANDLE,
+    started: SystemTime,
     pub model: Model,
 }
 
@@ -82,17 +83,23 @@ impl Brain {
         }
         let job = kill_on_close_job()?;
         let child = cmd.spawn().map_err(|e| format!("cannot start the brain: {e}"))?;
-        let mut brain = Brain { child, job, model };
+        let mut brain = Brain {
+            child,
+            job,
+            started,
+            model,
+        };
         // SAFETY: the child's process handle is valid while `child` lives.
         let assigned = unsafe { AssignProcessToJobObject(job, HANDLE(brain.child.as_raw_handle())) };
         if assigned.is_err() {
             return Err("cannot tie the brain to the app (job object)".into());
         }
-        brain.wait_ready(started)?;
+        brain.wait_ready()?;
         Ok(brain)
     }
 
-    fn wait_ready(&mut self, started: SystemTime) -> Result<(), String> {
+    fn wait_ready(&mut self) -> Result<(), String> {
+        let started = self.started;
         let token = freefall_client_core::transport::token_path(BRAIN_PORT);
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
@@ -121,9 +128,19 @@ impl Drop for Brain {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // SAFETY: our own job handle, closed once.
+        // SAFETY: our own job handle, closed once. Closing it ends the
+        // brain's own python too (the venv launcher starts a second one).
         unsafe {
             let _ = CloseHandle(self.job);
+        }
+        // A killed brain cannot remove its token file: remove the one it
+        // wrote, never an older or newer brain's.
+        if let Some(p) = freefall_client_core::transport::token_path(BRAIN_PORT)
+            && std::fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t + Duration::from_secs(1) >= self.started)
+        {
+            let _ = std::fs::remove_file(p);
         }
     }
 }
