@@ -259,7 +259,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let font = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
             SetBkMode(hdc, TRANSPARENT);
             let whole = ps.rcPaint;
-            if hwnd.0 as isize == p.ring {
+            let is_ring = hwnd.0 as isize == p.ring;
+            crate::trace(if is_ring { "overlay: paint ring" } else { "overlay: paint banner" });
+            // A paint can come before the first event (the loop starts as soon
+            // as the windows exist): draw nothing until there is something to
+            // say, and never hand DrawTextW an empty slice (its pointer is
+            // dangling, and DrawTextW may read it).
+            let ready = if is_ring { !p.ring_label.is_empty() } else { !p.banner_text.is_empty() };
+            if !ready {
+                SelectObject(hdc, font);
+                let _ = EndPaint(hwnd, &ps);
+                crate::trace("overlay: paint skipped (nothing to show yet)");
+                return;
+            }
+            if is_ring {
                 let brush = CreateSolidBrush(COLORREF(p.ring_colour));
                 FillRect(hdc, &whole, brush);
                 let _ = DeleteObject(brush.into());
@@ -269,6 +282,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 FillRect(hdc, &rect, dark);
                 let _ = DeleteObject(dark.into());
                 SetTextColor(hdc, COLORREF(p.ring_colour));
+                crate::trace("overlay: ring text");
                 let mut text = p.ring_label.clone();
                 DrawTextW(hdc, &mut text, &mut rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
             } else if hwnd.0 as isize == p.banner {
@@ -284,11 +298,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = DeleteObject(colour.into());
                 SetTextColor(hdc, COLORREF(0x00F0_F0F0));
                 rect.left += 12;
+                crate::trace("overlay: banner text");
                 let mut text = p.banner_text.clone();
                 DrawTextW(hdc, &mut text, &mut rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
             }
             SelectObject(hdc, font);
             let _ = EndPaint(hwnd, &ps);
+            crate::trace("overlay: paint done");
         }
         let _ = &mut p;
     });
