@@ -60,6 +60,11 @@ impl Brain {
                 "Another program is already using port {BRAIN_PORT} (perhaps a Freefall brain started by hand). Close it, then press Start brain."
             ));
         }
+        // The port is free, so any token file left by a brain that was
+        // killed is stale: remove it. The new brain writes its own.
+        if let Some(p) = freefall_client_core::transport::token_path(BRAIN_PORT) {
+            let _ = std::fs::remove_file(p);
+        }
         let log = log_path().ok_or("LOCALAPPDATA is not set")?;
         if let Some(dir) = log.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
