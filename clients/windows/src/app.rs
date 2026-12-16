@@ -34,6 +34,8 @@ pub struct Provider {
     pub key_env: Option<&'static str>,
     pub default_model: &'static str,
     pub hint: &'static str,
+    /// Where to get a key, for "Get one at ...".
+    pub key_url: &'static str,
 }
 
 pub const DEMO: Provider = Provider {
@@ -42,6 +44,7 @@ pub const DEMO: Provider = Provider {
     key_env: None,
     default_model: "demo",
     hint: "A scripted model for a first look: no key, no network, dry run only",
+    key_url: "",
 };
 
 pub const PROVIDERS: [Provider; 6] = [
@@ -51,6 +54,7 @@ pub const PROVIDERS: [Provider; 6] = [
         key_env: Some("OPENROUTER_API_KEY"),
         default_model: "google/gemini-3.1-flash-lite",
         hint: "One key for many models: openrouter.ai/keys",
+        key_url: "openrouter.ai/keys",
     },
     Provider {
         name: "OpenAI",
@@ -58,6 +62,7 @@ pub const PROVIDERS: [Provider; 6] = [
         key_env: Some("OPENAI_API_KEY"),
         default_model: "gpt-6-luna",
         hint: "platform.openai.com/api-keys (also used for voice)",
+        key_url: "platform.openai.com/api-keys",
     },
     Provider {
         name: "Anthropic",
@@ -65,6 +70,7 @@ pub const PROVIDERS: [Provider; 6] = [
         key_env: Some("ANTHROPIC_API_KEY"),
         default_model: "claude-sonnet-5-5",
         hint: "console.anthropic.com/settings/keys",
+        key_url: "console.anthropic.com/settings/keys",
     },
     Provider {
         name: "Gemini",
@@ -72,6 +78,7 @@ pub const PROVIDERS: [Provider; 6] = [
         key_env: Some("GEMINI_API_KEY"),
         default_model: "gemini-3.1-flash-lite",
         hint: "aistudio.google.com/apikey",
+        key_url: "aistudio.google.com/apikey",
     },
     Provider {
         name: "DeepSeek",
@@ -79,6 +86,7 @@ pub const PROVIDERS: [Provider; 6] = [
         key_env: Some("DEEPSEEK_API_KEY"),
         default_model: "deepseek-flash",
         hint: "platform.deepseek.com/api_keys",
+        key_url: "platform.deepseek.com/api_keys",
     },
     DEMO,
 ];
@@ -458,6 +466,13 @@ mod tests {
         assert_eq!(find_repo(None, Some(&exe), None, &exists), Some(repo.clone()));
         assert_eq!(find_repo(None, None, Some(Path::new(r"C:\r")), &exists), Some(repo.clone()));
         assert_eq!(find_repo(Some(Path::new(r"C:\nope")), None, None, &exists), None);
+    }
+
+    #[test]
+    fn every_keyed_vendor_says_where_to_get_a_key() {
+        for p in PROVIDERS.iter().filter(|p| p.key_env.is_some()) {
+            assert!(p.key_url.contains('.') && !p.key_url.contains(' '), "{}", p.name);
+        }
     }
 
     #[test]

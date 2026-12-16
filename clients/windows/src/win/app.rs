@@ -986,7 +986,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 // ----------------------------------------------------------------- settings
 
 const S_WIDTH: i32 = 460;
-const S_HEIGHT: i32 = 420;
+const S_HEIGHT: i32 = 376;
 const ID_VENDOR: i32 = 208;
 const ID_KEY_VENDOR: i32 = 209;
 const ID_HINT: i32 = 210;
@@ -1116,10 +1116,10 @@ fn open_settings() {
             "Voice uses OpenAI speech to text ({}), so it needs the OpenAI key. Keys are kept in Windows Credential Manager and given only to the brain: the model's key and the OpenAI key, nothing else.\n\nBrain folder: {folder}",
             app::STT_SPEC
         ),
-        [m, 264, inner, 110],
+        [m, 264, inner, 72],
         f,
     );
-    button(win, "Close", [S_WIDTH - 16 - 90, 382, 90, 28], ID_CLOSE, f, false);
+    button(win, "Close", [S_WIDTH - 16 - 90, 340, 90, 28], ID_CLOSE, f, false);
     for p in app::PROVIDERS {
         combo_add(vendor, p.name);
     }
@@ -1178,7 +1178,7 @@ fn update_key_state() {
                 "\n{} key: {}. Get one at {}.",
                 p.name,
                 if has { "saved (paste a new one to replace it)" } else { "not saved" },
-                p.hint.split(" (").next().unwrap_or(p.hint)
+                p.key_url
             ));
         }
         set_text(a.s.key_state, &text);
