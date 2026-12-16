@@ -21,6 +21,9 @@ use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
 
+/// 40 ms of PCM16 at 24 kHz mono.
+pub const AUDIO_CHUNK_BYTES: usize = 24_000 * 2 * 40 / 1000;
+
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
     /// `client` in session.create, e.g. "freefall-windows/0.1".
@@ -184,6 +187,20 @@ impl<T: Transport> Client<T> {
 
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// Send a recorded request: PCM16, 24 kHz, mono, in 40 ms chunks as the
+    /// macOS app does, then `input.audio.end`. The brain transcribes it and
+    /// starts the task, as for typed text.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if pcm.len() % 2 != 0 {
+            return Err("audio must be whole PCM16 samples".into());
+        }
+        for (i, chunk) in pcm.chunks(AUDIO_CHUNK_BYTES).enumerate() {
+            let frame = media::encode(MediaKind::AudioIn, self.now(), i as u32 + 1, chunk);
+            self.t.send_binary(frame)?;
+        }
+        self.send(ev::INPUT_AUDIO_END, &json!({}))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's

@@ -41,6 +41,9 @@ impl std::fmt::Debug for Token {
 pub struct Args {
     pub brain: String,
     pub text: Option<String>,
+    /// A spoken request instead of `text`: PCM16, 24 kHz, mono
+    /// (`--audio-file PATH`, or the app's microphone).
+    pub audio: Option<Vec<u8>>,
     pub mode: Mode,
     pub private: Option<String>,
     pub fake: bool,
@@ -58,6 +61,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
         text: None,
+        audio: None,
         mode: Mode::DryRun,
         private: None,
         fake: false,
@@ -72,6 +76,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
+            "--audio-file" => {
+                let path = value()?;
+                let pcm = std::fs::read(&path).map_err(|_| format!("cannot read the audio file {path}"))?;
+                if pcm.is_empty() || pcm.len() % 2 != 0 {
+                    return Err(format!("{path} is not raw PCM16 audio"));
+                }
+                a.audio = Some(pcm);
+            }
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
@@ -102,13 +114,16 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.fake && a.mode == Mode::Drive {
         return Err("drive mode runs with the real backends only".into());
     }
+    if a.text.is_some() && a.audio.is_some() {
+        return Err("give --text or --audio-file, not both".into());
+    }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|guide|background|drive] [--private NAME] [--seconds N] [--token-file PATH] [--allow-live-input]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT | --audio-file PCM16_24K] [--mode dry-run|guide|background|drive] [--private NAME] [--seconds N] [--token-file PATH] [--allow-live-input]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -214,7 +229,7 @@ pub fn run_with_output(
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
     // Don't submit a task the client would abandon at once.
-    if a.text.is_some() && a.seconds == 0 {
+    if (a.text.is_some() || a.audio.is_some()) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     let mut cfg = ClientConfig::new(client_name);
@@ -253,13 +268,19 @@ pub fn run_with_output(
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     c.capture_once()?;
-    let outcome = match &a.text {
-        None => Ok(()), // a connection check
-        Some(text) => {
-            c.send_text(text)?;
-            let start = Instant::now();
-            wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
-        }
+    let voice = a.audio.is_some();
+    let sent = match (&a.text, &a.audio) {
+        (Some(text), _) => c.send_text(text).map(|_| true)?,
+        (None, Some(pcm)) => c.send_audio(pcm).map(|_| true)?,
+        (None, None) => false, // a connection check
+    };
+    let outcome = if sent {
+        let start = Instant::now();
+        wait_for_task(&mut c, Duration::from_secs(a.seconds), voice, &mut output, || {
+            start.elapsed()
+        })
+    } else {
+        Ok(())
     };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
@@ -288,12 +309,18 @@ pub fn run_with_output(
 /// pressed Esc twice (their own stop, reported as a line); an error when the
 /// brain stopped it or `budget` ran out. Polls take the remaining budget, so a
 /// huge `--seconds` never overflows an `Instant`.
+/// `voice`: the request was spoken, so a speech error ("No speech heard")
+/// also ends it. The task's title is reported once, as `task: TITLE`, so a
+/// spoken request shows what was heard.
 fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
+    voice: bool,
+    output: &mut dyn FnMut(String),
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    let mut titled = false;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -307,13 +334,20 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
+        if let Some(BrainEvent::TaskUpdated(t)) = &event
+            && !titled
+            && !t.title.trim().is_empty()
+        {
+            titled = true;
+            output(format!("task: {}", t.title.trim()));
+        }
         match &event {
             Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
             },
-            Some(BrainEvent::Error(e)) if ends_task(&e.code) => {
+            Some(BrainEvent::Error(e)) if voice || ends_task(&e.code) => {
                 return Err(format!("the brain ended the task ({}): {}", e.code, e.message));
             }
             _ => {}
@@ -370,7 +404,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, false, &mut |_| {}, || clock.next().unwrap_or(budget));
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);
@@ -399,7 +433,7 @@ mod tests {
         brain
             .send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &refusal))
             .unwrap();
-        let outcome = wait_for_task(&mut c, Duration::from_secs(30), || Duration::ZERO);
+        let outcome = wait_for_task(&mut c, Duration::from_secs(30), false, &mut |_| {}, || Duration::ZERO);
         assert_eq!(
             outcome,
             Err("the brain ended the task (dry_run_only): The Demo model runs in dry-run only.".into())

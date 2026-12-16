@@ -45,12 +45,20 @@ gate are the same.
 - **The window:** what to do, the one app Freefall may see and use (Private
   mode, always), Dry run or Live, Start and Stop, and what happened. Closing
   the window keeps Freefall in the tray; right-click the icon to quit.
-- **Settings:** the model (Claude Sonnet 5.5, Claude Opus 5.5, or Demo) and
-  the Anthropic key. The key is kept in Windows Credential Manager
-  (`Freefall/anthropic`, this user, this PC) and given only to the brain
-  process, in its environment. Every other vendor's key is removed from the
-  brain's environment. Without a key the brain runs the Demo model, which only
-  plans (dry run).
+- **Settings (Models):** the planner, as in the macOS app: OpenRouter (the
+  default, `google/gemini-3.1-flash-lite`), OpenAI, Anthropic, Gemini,
+  DeepSeek or Demo, with an editable model name, and an API key per vendor.
+  Keys are kept in Windows Credential Manager (`Freefall/<VARIABLE>`, such as
+  `Freefall/OPENROUTER_API_KEY`; this user, this PC). The brain gets only the
+  planner's key and the OpenAI key, in its environment; every other key
+  variable is removed from it. Without the planner's key the brain runs the
+  Demo model, which only plans (dry run).
+- **Voice:** hold Ctrl+Alt+Space anywhere, or press Talk, and say the task.
+  The default microphone is recorded (WASAPI, shared mode) only while you
+  hold the keys or until you press Send, at most 60 seconds, then sent to the
+  brain as PCM16 24 kHz mono. The brain transcribes it with OpenAI's
+  `gpt-transcribe` (so voice needs the OpenAI key) and starts the task. The
+  window shows what was heard ("Task: ...") and each step.
 - **Live** is Drive mode in Private mode with `--allow-live-input`, and still
   asks in the consent prompt every run.
 - **Files:** `%LOCALAPPDATA%\Freefall\settings.txt` (model, mode, app, brain
@@ -60,8 +68,8 @@ gate are the same.
   `src\freefall`. The app never uses a brain it did not start: if something
   already listens on port 8765, it says so and waits for you to close it.
 
-Not there yet: voice (hold a key and speak), an installer, start with Windows,
-and its own icon.
+Not there yet: the Mac app's design (a proposal goes to review first), an
+installer, start with Windows, and its own icon.
 
 ## What each part does
 

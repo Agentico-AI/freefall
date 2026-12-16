@@ -22,7 +22,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{EM_SCROLLCARET, EM_SETSEL};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetAsyncKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, VIRTUAL_KEY, VK_CONTROL,
+    VK_MENU, VK_SPACE,
+};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
     Shell_NotifyIconW,
@@ -30,9 +33,10 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::app::{self, ANTHROPIC_CREDENTIAL, Model, Settings};
+use crate::app::{self, Settings};
+use crate::audio;
 use crate::win::brain::{self, Brain};
-use crate::win::creds;
+use crate::win::{creds, mic};
 
 const WM_WAKE: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
@@ -49,6 +53,9 @@ const ID_STOP: i32 = 107;
 const ID_LOG: i32 = 108;
 const ID_SETTINGS: i32 = 109;
 const ID_BRAIN: i32 = 110;
+const ID_TALK: i32 = 111;
+const HOTKEY_TALK: i32 = 1;
+const TALK_TIMER: usize = 1;
 const ID_MODEL: i32 = 201;
 const ID_KEY: i32 = 202;
 const ID_SAVE: i32 = 203;
@@ -95,6 +102,7 @@ struct Controls {
     live: HWND,
     start: HWND,
     stop: HWND,
+    talk: HWND,
     log: HWND,
     brain: HWND,
 }
@@ -102,7 +110,10 @@ struct Controls {
 #[derive(Default)]
 struct SettingsControls {
     window: Option<HWND>,
+    vendor: HWND,
     model: HWND,
+    hint: HWND,
+    key_vendor: HWND,
     key: HWND,
     key_state: HWND,
 }
@@ -118,6 +129,10 @@ struct App {
     font: HFONT,
     bold: HFONT,
     told_about_tray: bool,
+    /// Push to talk in progress.
+    rec: Option<mic::Recording>,
+    /// Started by the hotkey: sent when the keys are let go.
+    hold: bool,
 }
 
 thread_local! {
@@ -148,8 +163,9 @@ fn save_settings(s: &Settings) {
     }
 }
 
-fn have_key() -> bool {
-    matches!(creds::read(ANTHROPIC_CREDENTIAL), Ok(Some(_)))
+/// Is a key saved for this variable (`OPENROUTER_API_KEY`, ...)?
+fn saved(key_env: &str) -> bool {
+    matches!(creds::read(&app::credential(key_env)), Ok(Some(_)))
 }
 
 fn repo(s: &Settings) -> Option<PathBuf> {
@@ -222,6 +238,11 @@ fn run() -> Result<(), String> {
         build_main(main);
         add_tray(main, icon);
         let _ = ShowWindow(main, SW_SHOW);
+        // Hold to talk from anywhere. Fails quietly if another app has it;
+        // the Talk button still works.
+        if RegisterHotKey(Some(main), HOTKEY_TALK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_err() {
+            say("Ctrl+Alt+Space is taken by another app, so use the Talk button to speak.");
+        }
         start_brain();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -383,14 +404,20 @@ fn build_main(main: HWND) {
     );
     let start = button(main, "Start", [m, 246, 110, 30], ID_START, bold, true);
     let stop = button(main, "Stop", [m + 120, 246, 110, 30], ID_STOP, f, false);
-    label(main, "Esc twice stops everything.", [m + 244, 252, inner - 244, 20], f);
+    let talk = button(main, "Talk", [m + 240, 246, 110, 30], ID_TALK, bold, false);
+    label(
+        main,
+        "Hold Ctrl+Alt+Space anywhere to talk. Esc twice stops everything.",
+        [m, 280, inner, 20],
+        f,
+    );
     let log = control(
         main,
         w!("EDIT"),
         "",
         WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32) | WS_VSCROLL,
         WS_EX_CLIENTEDGE,
-        [m, 288, inner, 200],
+        [m, 306, inner, 186],
         ID_LOG,
         f,
     );
@@ -400,11 +427,11 @@ fn build_main(main: HWND) {
         "Brain: starting...",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        [m, 500, inner - 110, 40],
+        [m, 504, inner - 110, 48],
         ID_BRAIN,
         f,
     );
-    button(main, "Settings", [WIDTH - 16 - 100, 500, 100, 28], ID_SETTINGS, f, false);
+    button(main, "Settings", [WIDTH - 16 - 100, 504, 100, 28], ID_SETTINGS, f, false);
     // SAFETY: size the window so its client area is WIDTH x HEIGHT (scaled).
     unsafe {
         let mut r = windows::Win32::Foundation::RECT {
@@ -447,6 +474,7 @@ fn build_main(main: HWND) {
                 live,
                 start,
                 stop,
+                talk,
                 log,
                 brain: brain_label,
             },
@@ -458,6 +486,8 @@ fn build_main(main: HWND) {
             font: f,
             bold,
             told_about_tray: false,
+            rec: None,
+            hold: false,
         })
     });
     refresh_apps();
@@ -535,15 +565,19 @@ fn enable(h: HWND, on: bool) {
 }
 
 fn update_brain_label() {
+    let voice = saved(app::STT_KEY);
     with_app(|a| {
-        let key = have_key();
+        let chosen = a.settings.provider();
         let running = a.brain.as_mut().map(|b| b.running());
         let text = match (&a.brain, a.brain_starting, running) {
             (_, true, _) => "Brain: starting...".to_string(),
             (Some(b), false, Some(true)) => {
-                let mut t = format!("Brain: running, {}", b.model.label());
-                if a.settings.model.needs_key() && !key {
-                    t.push_str(". Add your Anthropic key in Settings to use Claude.");
+                let mut t = format!("Brain: running, {}.", app::spec_label(&b.spec));
+                if app::is_demo(&b.spec) && chosen.key_env.is_some() {
+                    t.push_str(&format!(" Add your {} key in Settings.", chosen.name));
+                }
+                if !voice {
+                    t.push_str(" Voice needs an OpenAI key.");
                 }
                 t
             }
@@ -554,7 +588,7 @@ fn update_brain_label() {
     });
 }
 
-/// Start (or restart) the brain on a worker thread with the saved model and key.
+/// Start (or restart) the brain on a worker thread with the saved model and keys.
 fn start_brain() {
     let Some((settings, busy)) = with_app(|a| (a.settings.clone(), a.brain_starting || a.task_stop.is_some())) else {
         return;
@@ -578,16 +612,21 @@ fn start_brain() {
     });
     update_brain_label();
     std::thread::spawn(move || {
-        let key = creds::read(ANTHROPIC_CREDENTIAL).ok().flatten();
-        let model = settings.model.effective(key.is_some());
-        match Brain::start(&repo, model, key.as_deref()) {
+        let spec = settings.spec(&saved);
+        let keys: Vec<(&'static str, String)> = app::brain_keys(&spec)
+            .into_iter()
+            .filter_map(|env| creds::read(&app::credential(env)).ok().flatten().map(|v| (env, v)))
+            .collect();
+        match Brain::start(&repo, &spec, &keys) {
             Ok(b) => post(UiMsg::BrainUp(Box::new(b))),
             Err(e) => post(UiMsg::BrainFailed(e)),
         }
     });
 }
 
-fn start_task() {
+/// Start a task: typed (`audio` None, the task box) or spoken (a recording).
+fn start_task(audio: Option<Vec<u8>>) {
+    let spoken = audio.is_some();
     let Some(ready) = with_app(|a| {
         if a.task_stop.is_some() {
             return Err("A task is already running.".to_string());
@@ -596,16 +635,17 @@ fn start_task() {
         if !brain_ok {
             return Err("The brain is not running yet.".to_string());
         }
-        let model = a.brain.as_ref().map_or(Model::Demo, |b| b.model);
+        let spec = a.brain.as_ref().map_or("fake:demo".to_string(), |b| b.spec.clone());
         a.settings.app = get_text(a.c.app).trim().trim_end_matches(".exe").to_string();
         a.settings.live = checked(a.c.live);
         save_settings(&a.settings);
-        let text = get_text(a.c.task);
-        let args = app::task_args(&a.settings, &text, model)?;
-        let parsed = freefall_client_core::runner::parse_args(&args)?;
+        let text = (!spoken).then(|| get_text(a.c.task));
+        let args = app::task_args(&a.settings, text.as_deref(), &spec)?;
+        let mut parsed = freefall_client_core::runner::parse_args(&args)?;
+        parsed.audio = audio;
         let stop: crate::StopFlag = Arc::new(AtomicBool::new(false));
         a.task_stop = Some(stop.clone());
-        for h in [a.c.start, a.c.task, a.c.app, a.c.dry, a.c.live] {
+        for h in [a.c.start, a.c.task, a.c.app, a.c.dry, a.c.live, a.c.talk] {
             enable(h, false);
         }
         enable(a.c.stop, true);
@@ -621,8 +661,9 @@ fn start_task() {
         }
     };
     say(&format!(
-        "{} in {}. Esc twice stops it.",
+        "{}{} in {}. Esc twice stops it.",
         if live { "Starting live" } else { "Starting a dry run" },
+        if spoken { " from what you said" } else { "" },
         args.private.as_deref().unwrap_or("?")
     ));
     std::thread::spawn(move || {
@@ -643,10 +684,83 @@ fn start_task() {
     });
 }
 
+// -------------------------------------------------------------------- voice
+
+/// Start listening, from the Talk button or the hold-to-talk hotkey.
+fn begin_talk(hold: bool) {
+    let busy = with_app(|a| a.task_stop.is_some() || a.rec.is_some()).unwrap_or(true);
+    if busy {
+        return;
+    }
+    if !saved(app::STT_KEY) {
+        say("Voice needs an OpenAI key for speech to text. Add it in Settings, then press Save.");
+        return;
+    }
+    match mic::Recording::start() {
+        Ok(r) => {
+            with_app(|a| {
+                a.rec = Some(r);
+                a.hold = hold;
+                set_text(a.c.talk, "Send");
+                // Show what happens without taking the focus from the app in front.
+                // SAFETY: our own window.
+                unsafe {
+                    let _ = ShowWindow(a.main, SW_SHOWNOACTIVATE);
+                }
+                // SAFETY: a timer on our own window, killed in end_talk.
+                unsafe {
+                    SetTimer(Some(a.main), TALK_TIMER, 50, None);
+                }
+            });
+            say(if hold {
+                "Listening... let go of Ctrl+Alt+Space to send."
+            } else {
+                "Listening... press Send when you're done."
+            });
+        }
+        Err(e) => say(&e),
+    }
+}
+
+/// Stop listening and send what was said (`send` false: throw it away).
+fn end_talk(send: bool) {
+    let Some(Some(rec)) = with_app(|a| {
+        // SAFETY: our own timer.
+        unsafe {
+            let _ = KillTimer(Some(a.main), TALK_TIMER);
+        }
+        set_text(a.c.talk, "Talk");
+        a.hold = false;
+        a.rec.take()
+    }) else {
+        return;
+    };
+    match rec.finish() {
+        Ok(pcm) if !send => drop(pcm),
+        // Under a third of a second is a tap, not a request.
+        Ok(pcm) if pcm.len() < (audio::RATE as usize) * 2 / 3 => say("That was too short to hear. Hold to talk."),
+        Ok(pcm) => start_task(Some(pcm)),
+        Err(e) => say(&e),
+    }
+}
+
+/// While holding to talk: send when the space bar or the modifiers are let go.
+fn talk_tick() {
+    let hold = with_app(|a| a.hold).unwrap_or(false);
+    if !hold {
+        return;
+    }
+    // SAFETY: plain key state queries.
+    let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(vk.0 as i32) } as u16 & 0x8000 != 0;
+    if !(down(VK_SPACE) && down(VK_CONTROL) && down(VK_MENU)) {
+        end_talk(true);
+    }
+}
+
 fn task_ended(result: Result<(), String>) {
     with_app(|a| {
         a.task_stop = None;
-        for h in [a.c.start, a.c.task, a.c.app, a.c.dry, a.c.live] {
+        for h in [a.c.start, a.c.task, a.c.app, a.c.dry, a.c.live, a.c.talk] {
             enable(h, true);
         }
         enable(a.c.stop, false);
@@ -663,7 +777,7 @@ fn drain_inbox() {
         match m {
             UiMsg::Line(l) => say(&l),
             UiMsg::BrainUp(b) => {
-                let label = b.model.label();
+                let label = app::spec_label(&b.spec);
                 with_app(|a| {
                     a.brain = Some(b);
                     a.brain_starting = false;
@@ -804,7 +918,14 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_COMMAND => {
             let id = (wparam.0 & 0xffff) as i32;
             match id {
-                ID_START => start_task(),
+                ID_START => start_task(None),
+                ID_TALK => {
+                    if with_app(|a| a.rec.is_some()).unwrap_or(false) {
+                        end_talk(true);
+                    } else {
+                        begin_talk(false);
+                    }
+                }
                 ID_STOP => {
                     with_app(|a| {
                         if let Some(s) = &a.task_stop {
@@ -819,6 +940,14 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 _ if id as usize == MENU_QUIT => quit(hwnd),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 == HOTKEY_TALK as usize => {
+            begin_talk(true);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TALK_TIMER => {
+            talk_tick();
             LRESULT(0)
         }
         WM_TRAY => {
@@ -856,8 +985,36 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 
 // ----------------------------------------------------------------- settings
 
-const S_WIDTH: i32 = 440;
-const S_HEIGHT: i32 = 300;
+const S_WIDTH: i32 = 460;
+const S_HEIGHT: i32 = 420;
+const ID_VENDOR: i32 = 208;
+const ID_KEY_VENDOR: i32 = 209;
+const ID_HINT: i32 = 210;
+
+/// The vendors that take a key, in the order of the key picker.
+fn key_providers() -> Vec<app::Provider> {
+    app::PROVIDERS.iter().copied().filter(|p| p.key_env.is_some()).collect()
+}
+
+fn combo_add(h: HWND, text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: our own combo box; the string outlives the call.
+    unsafe {
+        SendMessageW(h, CB_ADDSTRING, None, Some(LPARAM(wide.as_ptr() as isize)));
+    }
+}
+
+fn combo_index(h: HWND) -> Option<usize> {
+    // SAFETY: our own combo box.
+    usize::try_from(unsafe { SendMessageW(h, CB_GETCURSEL, None, None).0 }).ok()
+}
+
+fn combo_select(h: HWND, i: usize) {
+    // SAFETY: our own combo box.
+    unsafe {
+        SendMessageW(h, CB_SETCURSEL, Some(WPARAM(i)), None);
+    }
+}
 
 fn open_settings() {
     if let Some(Some(existing)) = with_app(|a| a.s.window) {
@@ -888,24 +1045,54 @@ fn open_settings() {
     let Ok(win) = win else { return };
     let (m, inner) = (16, S_WIDTH - 32);
     label(win, "Model", [m, 12, inner, 20], bold);
-    let model = control(
+    let vendor = control(
         win,
         w!("COMBOBOX"),
         "",
         WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP | WS_VSCROLL,
         WINDOW_EX_STYLE(0),
-        [m, 34, inner, 200],
+        [m, 34, 150, 240],
+        ID_VENDOR,
+        f,
+    );
+    let model = control(
+        win,
+        w!("EDIT"),
+        &settings.model,
+        WINDOW_STYLE(ES_AUTOHSCROLL as u32) | WS_TABSTOP,
+        WS_EX_CLIENTEDGE,
+        [m + 160, 34, inner - 160, 26],
         ID_MODEL,
         f,
     );
-    label(win, "Anthropic API key", [m, 72, inner, 20], bold);
+    let hint = control(
+        win,
+        w!("STATIC"),
+        settings.provider().hint,
+        WINDOW_STYLE(0),
+        WINDOW_EX_STYLE(0),
+        [m, 66, inner, 20],
+        ID_HINT,
+        f,
+    );
+    label(win, "API keys", [m, 100, inner, 20], bold);
+    let key_vendor = control(
+        win,
+        w!("COMBOBOX"),
+        "",
+        WINDOW_STYLE(CBS_DROPDOWNLIST as u32) | WS_TABSTOP | WS_VSCROLL,
+        WINDOW_EX_STYLE(0),
+        [m, 122, 150, 240],
+        ID_KEY_VENDOR,
+        f,
+    );
     let key = control(
         win,
         w!("EDIT"),
         "",
         WINDOW_STYLE(ES_PASSWORD as u32 | ES_AUTOHSCROLL as u32) | WS_TABSTOP,
         WS_EX_CLIENTEDGE,
-        [m, 94, inner, 26],
+        [m + 160, 122, inner - 160, 26],
         ID_KEY,
         f,
     );
@@ -915,30 +1102,38 @@ fn open_settings() {
         "",
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
-        [m, 126, inner, 40],
+        [m, 156, inner, 60],
         ID_KEY_STATE,
         f,
     );
-    button(win, "Save", [m, 172, 100, 28], ID_SAVE, bold, true);
-    button(win, "Remove key", [m + 110, 172, 110, 28], ID_FORGET, f, false);
-    button(win, "Restart brain", [m + 230, 172, 120, 28], ID_RESTART, f, false);
+    button(win, "Save", [m, 224, 100, 28], ID_SAVE, bold, true);
+    button(win, "Remove key", [m + 110, 224, 110, 28], ID_FORGET, f, false);
+    button(win, "Restart brain", [m + 230, 224, 120, 28], ID_RESTART, f, false);
     let folder = repo(&settings).map_or("not found".into(), |p| p.display().to_string());
     label(
         win,
-        &format!("The key is kept in Windows Credential Manager and given only to the brain. Brain folder: {folder}"),
-        [m, 212, inner, 48],
+        &format!(
+            "Voice uses OpenAI speech to text ({}), so it needs the OpenAI key. Keys are kept in Windows Credential Manager and given only to the brain: the model's key and the OpenAI key, nothing else.\n\nBrain folder: {folder}",
+            app::STT_SPEC
+        ),
+        [m, 264, inner, 110],
         f,
     );
-    button(win, "Close", [S_WIDTH - 16 - 90, 262, 90, 28], ID_CLOSE, f, false);
-    // SAFETY: fill and size our own controls and window.
+    button(win, "Close", [S_WIDTH - 16 - 90, 382, 90, 28], ID_CLOSE, f, false);
+    for p in app::PROVIDERS {
+        combo_add(vendor, p.name);
+    }
+    if let Some(i) = app::PROVIDERS.iter().position(|p| p.vendor == settings.vendor) {
+        combo_select(vendor, i);
+    }
+    let keyed = key_providers();
+    for p in &keyed {
+        combo_add(key_vendor, p.name);
+    }
+    // Start on the chosen model's key, or the first one.
+    combo_select(key_vendor, keyed.iter().position(|p| p.vendor == settings.vendor).unwrap_or(0));
+    // SAFETY: size and show our own window.
     unsafe {
-        for (i, mdl) in Model::ALL.iter().enumerate() {
-            let wide: Vec<u16> = mdl.label().encode_utf16().chain(Some(0)).collect();
-            SendMessageW(model, CB_ADDSTRING, None, Some(LPARAM(wide.as_ptr() as isize)));
-            if *mdl == settings.model {
-                SendMessageW(model, CB_SETCURSEL, Some(WPARAM(i)), None);
-            }
-        }
         let mut r = windows::Win32::Foundation::RECT {
             left: 0,
             top: 0,
@@ -952,7 +1147,10 @@ fn open_settings() {
     with_app(|a| {
         a.s = SettingsControls {
             window: Some(win),
+            vendor,
             model,
+            hint,
+            key_vendor,
             key,
             key_state,
         }
@@ -960,44 +1158,87 @@ fn open_settings() {
     update_key_state();
 }
 
+/// Which keys are saved, and what the key box is for.
 fn update_key_state() {
-    let saved = have_key();
+    let keyed = key_providers();
+    let saved_names: Vec<&str> = keyed
+        .iter()
+        .filter(|p| p.key_env.is_some_and(saved))
+        .map(|p| p.name)
+        .collect();
     with_app(|a| {
-        set_text(
-            a.s.key_state,
-            if saved {
-                "A key is saved. Paste a new one to replace it."
-            } else {
-                "No key saved. Paste your key from console.anthropic.com, then press Save."
-            },
-        )
+        let which = combo_index(a.s.key_vendor).and_then(|i| keyed.get(i).copied());
+        let mut text = match &saved_names[..] {
+            [] => "No keys saved yet.".to_string(),
+            names => format!("Saved: {}.", names.join(", ")),
+        };
+        if let Some(p) = which {
+            let has = p.key_env.is_some_and(saved);
+            text.push_str(&format!(
+                "\n{} key: {}. Get one at {}.",
+                p.name,
+                if has { "saved (paste a new one to replace it)" } else { "not saved" },
+                p.hint.split(" (").next().unwrap_or(p.hint)
+            ));
+        }
+        set_text(a.s.key_state, &text);
     });
 }
 
+/// The vendor picker changed: suggest its default model and show its hint.
+fn vendor_changed() {
+    with_app(|a| {
+        if let Some(p) = combo_index(a.s.vendor).and_then(|i| app::PROVIDERS.get(i)) {
+            set_text(a.s.model, p.default_model);
+            set_text(a.s.hint, p.hint);
+            // Point the key picker at this vendor's key.
+            if let Some(k) = key_providers().iter().position(|k| k.vendor == p.vendor) {
+                combo_select(a.s.key_vendor, k);
+            }
+        }
+    });
+    update_key_state();
+}
+
 fn save_from_settings() {
-    let Some((model_idx, key)) = with_app(|a| {
-        // SAFETY: our own combo box.
-        let idx = unsafe { SendMessageW(a.s.model, CB_GETCURSEL, None, None).0 };
-        (idx, get_text(a.s.key))
+    let Some((vendor, model, key_vendor, key)) = with_app(|a| {
+        (
+            combo_index(a.s.vendor).and_then(|i| app::PROVIDERS.get(i).copied()),
+            get_text(a.s.model).trim().to_string(),
+            combo_index(a.s.key_vendor).and_then(|i| key_providers().get(i).copied()),
+            get_text(a.s.key),
+        )
     }) else {
         return;
     };
     let key = key.trim().to_string();
     if !key.is_empty() {
+        let Some(env) = key_vendor.and_then(|p| p.key_env) else { return };
         if !app::plausible_key(&key) {
             say("That doesn't look like an API key, so it was not saved.");
             return;
         }
-        if let Err(e) = creds::write(ANTHROPIC_CREDENTIAL, &key) {
+        if let Err(e) = creds::write(&app::credential(env), &key) {
             say(&e);
             return;
         }
-        say("Key saved in Credential Manager.");
+        say(&format!(
+            "{} key saved in Credential Manager.",
+            key_vendor.map_or("The", |p| p.name)
+        ));
+    }
+    if let Some(p) = vendor {
+        let model = if p.vendor == "fake" { p.default_model.to_string() } else { model };
+        if !app::valid_model(&model) {
+            say("That model name has spaces or odd characters, so the model was not changed.");
+        } else {
+            with_app(|a| {
+                a.settings.vendor = p.vendor.into();
+                a.settings.model = model;
+            });
+        }
     }
     with_app(|a| {
-        if let Some(m) = usize::try_from(model_idx).ok().and_then(|i| Model::ALL.get(i)) {
-            a.settings.model = *m;
-        }
         save_settings(&a.settings);
         set_text(a.s.key, "");
     });
@@ -1005,11 +1246,21 @@ fn save_from_settings() {
     start_brain();
 }
 
+fn forget_key() {
+    let which = with_app(|a| combo_index(a.s.key_vendor).and_then(|i| key_providers().get(i).copied())).flatten();
+    let Some(p) = which else { return };
+    let Some(env) = p.key_env else { return };
+    match creds::delete(&app::credential(env)) {
+        Ok(()) => say(&format!("{} key removed.", p.name)),
+        Err(e) => say(&e),
+    }
+    update_key_state();
+    start_brain();
+}
+
 unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CTLCOLORSTATIC => {
-            // Labels, radio buttons and the read-only log on the window's own
-            // colour, not grey bars.
             // SAFETY: the DC Windows passes for this paint.
             unsafe {
                 let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
@@ -1021,17 +1272,14 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
         }
         WM_COMMAND => {
-            match (wparam.0 & 0xffff) as i32 {
+            let id = (wparam.0 & 0xffff) as i32;
+            let code = ((wparam.0 >> 16) & 0xffff) as u32;
+            match id {
                 ID_SAVE => save_from_settings(),
-                ID_FORGET => {
-                    match creds::delete(ANTHROPIC_CREDENTIAL) {
-                        Ok(()) => say("Key removed. Freefall uses the Demo model until you add one."),
-                        Err(e) => say(&e),
-                    }
-                    update_key_state();
-                    start_brain();
-                }
+                ID_FORGET => forget_key(),
                 ID_RESTART => start_brain(),
+                ID_VENDOR if code == CBN_SELCHANGE => vendor_changed(),
+                ID_KEY_VENDOR if code == CBN_SELCHANGE => update_key_state(),
                 ID_CLOSE => {
                     // SAFETY: our own window.
                     unsafe {

@@ -314,3 +314,34 @@ fn the_real_brain_refuses_the_scripted_demo_in_drive_and_says_so() {
     assert_eq!(e.code, "dry_run_only", "{e:?}");
     assert!(h.posted.borrow().is_empty(), "nothing was posted");
 }
+
+/// A spoken request: PCM goes to the real brain in chunks, then
+/// input.audio.end. Its fake speech-to-text hears "search", and the Demo
+/// task runs to the end in dry run. The runner reports what was heard.
+#[test]
+fn a_spoken_request_is_transcribed_and_runs() {
+    use freefall_client_core::runner::{Token, parse_args, run_with_output};
+    let Some(b) = brain() else { return };
+    // One second of a 440 Hz tone: loud enough to count as speech.
+    let pcm: Vec<u8> = (0..24_000)
+        .flat_map(|i| {
+            let v = (f64::sin(i as f64 * 440.0 * std::f64::consts::TAU / 24_000.0) * 8000.0) as i16;
+            v.to_le_bytes()
+        })
+        .collect();
+    let mut a = parse_args(&["--fake".into(), "--brain".into(), b.url.clone(), "--seconds".into(), "20".into()]).unwrap();
+    a.token = Some(Token(TEST_TOKEN.into()));
+    a.audio = Some(pcm);
+    let mut lines = Vec::new();
+    let (backends, h) = fakes::backends(None);
+    let result = run_with_output(
+        "freefall-test/0.1",
+        &a,
+        backends,
+        freefall_client_core::runner::RunHooks::fake(),
+        |l| lines.push(l),
+    );
+    assert_eq!(result, Ok(()), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "task: search"), "{lines:?}");
+    assert!(h.posted.borrow().is_empty(), "dry run posts nothing");
+}

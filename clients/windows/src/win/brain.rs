@@ -15,7 +15,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 
-use crate::app::{self, BRAIN_PORT, Model};
+use crate::app::{self, BRAIN_PORT};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const READY_TIMEOUT: Duration = Duration::from_secs(45);
@@ -24,7 +24,8 @@ pub struct Brain {
     child: Child,
     job: HANDLE,
     started: SystemTime,
-    pub model: Model,
+    /// The planner it runs (`FREEFALL_PROVIDER`).
+    pub spec: String,
 }
 
 /// The folder for the app's settings and the brain's log.
@@ -49,7 +50,8 @@ pub fn port_in_use() -> bool {
 impl Brain {
     /// Start `python -m freefall serve` from `repo` and wait until it listens
     /// and has written a fresh token.
-    pub fn start(repo: &Path, model: Model, key: Option<&str>) -> Result<Brain, String> {
+    /// `keys`: the variables and values the brain gets, nothing else.
+    pub fn start(repo: &Path, spec: &str, keys: &[(&'static str, String)]) -> Result<Brain, String> {
         // A brain this app just stopped can hold the port for a moment.
         let free_by = Instant::now() + Duration::from_secs(3);
         while port_in_use() && Instant::now() < free_by {
@@ -79,7 +81,7 @@ impl Brain {
             .stdout(out)
             .stderr(err)
             .creation_flags(CREATE_NO_WINDOW);
-        let (set, remove) = app::brain_env(model, key);
+        let (set, remove) = app::brain_env(spec, keys);
         for name in remove {
             cmd.env_remove(name);
         }
@@ -92,7 +94,7 @@ impl Brain {
             child,
             job,
             started,
-            model,
+            spec: spec.to_string(),
         };
         // SAFETY: the child's process handle is valid while `child` lives.
         let assigned = unsafe { AssignProcessToJobObject(job, HANDLE(brain.child.as_raw_handle())) };
