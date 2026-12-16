@@ -187,9 +187,15 @@ unsafe fn run(rx: Receiver<OverlayEvent>, ready: &Sender<Result<u32, String>>, l
             match hooks::pumped(GetMessageW(&mut msg, None, 0, 0).0) {
                 Pumped::Message if msg.hwnd.is_invalid() && msg.message == WAKE => {
                     while let Ok(e) = rx.try_recv() {
-                        crate::trace("overlay: apply");
                         let work = primary_work();
-                        apply(ring, banner, &decide::view(&e, live, app, work), work);
+                        let v = decide::view(&e, live, app, work);
+                        // Labels are content-free (no typed text), so they may be traced.
+                        crate::trace(&format!(
+                            "overlay: apply: banner {:?}, ring {}",
+                            v.banner,
+                            v.ring.as_ref().map(|(l, label, _)| format!("{label:?} at {:?}", l.window)).unwrap_or("none".into())
+                        ));
+                        apply(ring, banner, &v, work);
                     }
                 }
                 Pumped::Message => {

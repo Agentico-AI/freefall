@@ -62,6 +62,26 @@ pub fn trace(step: &str) {
     }
 }
 
+/// How long a dry run holds each highlight, so a person can see where it
+/// would act (each planned command takes microseconds otherwise).
+pub const DRY_RUN_DWELL: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// In a dry run, wait after each target is shown. Live runs never wait here:
+/// a wait between the highlight and the input would only delay a stop.
+pub fn dwell(
+    mut sink: freefall_client_core::overlay::OverlaySink,
+    live: bool,
+) -> freefall_client_core::overlay::OverlaySink {
+    use freefall_client_core::overlay::OverlayEvent;
+    Box::new(move |e| {
+        let hold = !live && matches!(&e, OverlayEvent::Target(h) if h.rect.is_some());
+        sink(e);
+        if hold {
+            std::thread::sleep(DRY_RUN_DWELL);
+        }
+    })
+}
+
 /// How long the consent prompt waits for a person before it counts as No.
 pub const CONSENT_TIMEOUT_S: u64 = 60;
 
@@ -163,7 +183,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
-        overlay: overlay.as_ref().map(|o| o.sink()),
+        overlay: overlay.as_ref().map(|o| dwell(o.sink(), live)),
     };
     trace("connecting to the brain");
     let result = runner::run_with_output(CLIENT_NAME, a, backends, hooks, output);
@@ -199,6 +219,28 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn only_dry_run_targets_are_held_on_screen() {
+        use freefall_client_core::overlay::{Highlight, OverlayEvent};
+        use std::time::Instant;
+        let target = |live| {
+            OverlayEvent::Target(Highlight {
+                rect: Some([0.0, 0.0, 10.0, 10.0]),
+                label: "click".into(),
+                live,
+            })
+        };
+        let timed = |live: bool, e: OverlayEvent| {
+            let mut s = dwell(Box::new(|_| {}), live);
+            let t = Instant::now();
+            s(e);
+            t.elapsed()
+        };
+        assert!(timed(false, target(false)) >= DRY_RUN_DWELL);
+        assert!(timed(true, target(true)) < DRY_RUN_DWELL, "live never waits");
+        assert!(timed(false, OverlayEvent::Clear) < DRY_RUN_DWELL);
     }
 
     #[test]
