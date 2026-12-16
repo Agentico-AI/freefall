@@ -259,7 +259,9 @@ class Session:
         # and cropped). The pointer lane needs "app": it never sees the whole
         # display.
         self.capture_mode = "screen"
-        self.confirmations = getattr(cfg, "confirmations", True)
+        # Always True: risky actions always ask (safety/gate.py). Kept as an
+        # attribute for old callers; nothing turns it off.
+        self.confirmations = True
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
         self.platform = None
@@ -395,7 +397,10 @@ class Session:
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
         if data.get("confirmations") is False:
-            self.confirmations = False
+            # Old clients (Settings > Safety) still send this: accepted, ignored.
+            from ..safety.gate import confirmations_cannot_be_turned_off
+
+            confirmations_cannot_be_turned_off("session.create confirmations: false")
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
             raise ValueError("invalid platform")
@@ -579,7 +584,7 @@ class Session:
             self.last_error = str(exc)
             await self.emit("error", code="missing_key", message=str(exc))
         except Exception as exc:
-            self.last_error = f"{type(exc).__name__}: {exc}"[:300]  # local only, for logs and benches
+            self.last_error = error_text(exc)  # local only, for logs and benches
             await self.emit("error", code="audio", message=failure or _transcription_error(self.cfg.stt, exc))
 
     async def receive(self, msg):
@@ -1237,7 +1242,7 @@ class Session:
         try:
             await self.ax_query()
         except Exception as exc:
-            self.last_error = f"guard refresh: {type(exc).__name__}: {exc}"[:300]
+            self.last_error = "guard refresh: " + error_text(exc)
 
     async def stop_for_guard(self):
         """The frame guard tripped: end Live and any running task now, so no

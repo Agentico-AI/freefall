@@ -215,11 +215,13 @@ Every ad-hoc build has a new signature, and macOS ties Screen Recording, Accessi
 
 When nothing answers at the brain URL (`ws://127.0.0.1:8765/v1/session` by default), the app starts the brain from this folder's `.venv` (or with `uv run`) using the model you picked, and stops it when you quit. The key you paste in onboarding or Settings is stored in your login Keychain and handed only to that brain process, as its environment: never over the network, never to files or logs. Saving a key or picking another model restarts that brain, so a pasted key works right away. If something is missing, the popover says what to run. The brain's log is `~/Library/Logs/Freefall/brain.log`.
 
-To run the brain yourself (another port, a remote machine, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
+To run the brain yourself (another port, your own keys from the environment), start it first and the app uses it as is, or turn off "Start the brain automatically" in Settings. Keys saved in the app are not sent to a brain you started; export them before `freefall serve`:
 
 ```bash
 freefall serve --provider openrouter:anthropic/claude-haiku-5.5 --decider openai:gpt-6-luna
 ```
+
+The brain listens on this computer only: `--host` must be `127.0.0.1`, `::1` or `localhost`, and anything else is refused. To use a brain on another machine, run it there and forward the port over SSH (`ssh -L 8765:127.0.0.1:8765 that-machine`). Every WebSocket handshake must send `Authorization: Bearer <token>`, or the brain answers HTTP 401. The brain takes the token from `FREEFALL_BRAIN_TOKEN` (32 or more characters, no spaces) or makes a random one, and writes it to a file only you can read: `%LOCALAPPDATA%\Freefall\brain-<port>.token` on Windows, `~/Library/Application Support/Freefall/brain-<port>.token` on macOS, `$XDG_RUNTIME_DIR/freefall/brain-<port>.token` (or `~/.local/state/freefall/brain-<port>.token`) on Linux. It deletes the file when it stops. The app and `freefall-client` read that file, or `FREEFALL_BRAIN_TOKEN`. The token is never logged.
 
 **Talk: hold ⌃Space** (Control and Space) from any app, and let go when you are done. The default is ⌃⇧Space (Control+Shift+Space) on a Mac with more than one keyboard layout, because macOS switches the input source on ⌃Space there. Or type in the popover. The shortcut is shown on the last onboarding screen, under the popover's ask field and in Settings > Shortcuts. Before you have a model key, try an instant command such as "scroll down" from the onboarding dry run.
 
@@ -449,7 +451,7 @@ A local model keeps it all on your Mac. Settings > Privacy switches between the 
 Freefall acts for you and stays out of your way, and you can always stop it:
 
 - **Background by default in the app.** It acts in your apps while your pointer stays put. Dry-run (plans, posts nothing) and Drive (real mouse and keyboard, its own opt-in in Settings) are one click away. The command line stays dry-run unless you pass `--live` and confirm.
-- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, and entering credentials ask first. Everything else runs without a prompt. Settings > Safety turns confirmations off entirely.
+- **Asks only before what you cannot undo.** Sending a message or email, deleting, purchases and payments, posting, submitting, entering credentials, and quitting an app or closing a window ask first. Everything else runs without a prompt. Confirmations cannot be turned off: `--no-confirm`, `confirmations = false` in a config file and the app's old Settings > Safety switch are ignored, with a warning in the log.
 - **Esc twice stops everything.** Press it twice within one second; held keys are released. `--live` refuses to start if it cannot listen for this.
 - **Your input wins.** In the CLI and in the app's Drive and Dry-run modes, moving the mouse or typing stops the agent. In Background mode you keep working in other apps while it acts, and Esc twice still stops it. With a gamepad, head pointer or other assistive pointer, set Settings > Safety > Pointer tolerance to Assistive: pointer drift no longer counts as taking over, while a deliberate move, a click or a key still does.
 - **Passwords stay out.** Password and secure field values are never read or sent.

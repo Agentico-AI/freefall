@@ -28,6 +28,7 @@ from PIL import Image, ImageChops
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..redact import error_text
 from ..types import Frame, ToolSpec
 from .base import LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -383,7 +384,7 @@ class LiveAgent:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+                self.metrics.errors.append(error_text(exc, 200))
             if ev.kind == "closed":
                 if self.s.live is self:
                     await self.s.live_stop(disconnected=True)
@@ -477,7 +478,7 @@ class LiveAgent:
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
-            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            result = {"ok": False, "error": error_text(exc, 200)}
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append(
@@ -496,7 +497,7 @@ class LiveAgent:
         try:
             await self.backend.send_tool_result(ev.call_id, ev.name, result)
         except Exception as exc:
-            self.metrics.errors.append(f"tool reply: {exc}"[:200])
+            self.metrics.errors.append(("tool reply: " + error_text(exc))[:200])
 
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"

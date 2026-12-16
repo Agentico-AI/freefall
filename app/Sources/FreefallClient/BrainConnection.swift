@@ -18,7 +18,11 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public init(url: URL) { self.url = url }
 
     public func connect() {
-        let t = session.webSocketTask(with: url)
+        var request = URLRequest(url: url)
+        if let token = BrainLaunch.brainToken(url: url) {  // the brain refuses a handshake without it (401)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let t = session.webSocketTask(with: request)
         t.maximumMessageSize = 16 << 20
         task = t
         t.resume()

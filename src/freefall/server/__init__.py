@@ -1,9 +1,18 @@
 """WebSocket sessions and an owner-only local control channel.
 
-POSIX uses a unix socket in ~/.freefall (0700). Windows has no asyncio unix
+The WebSocket listens on loopback only and every handshake must carry
+`Authorization: Bearer <token>` (see auth.py: the token comes from
+FREEFALL_BRAIN_TOKEN or is made per run, and is written owner-only to
+`token_path(port)` for clients to read). A handshake without it gets HTTP 401
+before any session exists.
+
+The control channel is how `freefall mcp` reaches the app session this brain
+is serving (observe, run a task, decide). POSIX uses a unix socket in
+~/.freefall (0700), so only this user can connect. Windows has no asyncio unix
 server, so there the control channel is a loopback TCP port; its port and a
 random per-run token go to ~/.freefall/control-<port>.json, protected by the
-user profile's ACLs, and every request must carry that token.
+user profile's ACLs, and every request must carry that token as the "token"
+field of its JSON line.
 """
 
 import asyncio
@@ -20,8 +29,38 @@ from pathlib import Path
 from websockets.asyncio.server import serve as listen
 from websockets.exceptions import ConnectionClosed, InvalidMessage, InvalidUpgrade
 
+from ..redact import install_log_redaction, redact, remember_secret
+from .auth import (
+    LOOPBACK_HOSTS,
+    TOKEN_ENV,
+    TokenError,
+    auth_headers,
+    authorizer,
+    brain_token,
+    check_host,
+    read_token,
+    remove_token,
+    token_path,
+    write_token,
+)
 from .dispatch import DryRunOnly, MissingKey
 from .session import Session
+
+# Re-exported for clients, the CLI and tests.
+__all__ = [
+    "LOOPBACK_HOSTS",
+    "TOKEN_ENV",
+    "Hub",
+    "Session",
+    "TokenError",
+    "auth_headers",
+    "brain_token",
+    "check_host",
+    "read_token",
+    "serve",
+    "socket_path",
+    "token_path",
+]
 
 
 def socket_path(port):
@@ -110,7 +149,7 @@ class Hub:
             else:
                 result = {"value": await next(iter(self.sessions)).call(**req)}
         except ValueError as exc:
-            result = {"error": str(exc)}
+            result = {"error": redact(str(exc))}  # relayed to the MCP client
         except Exception:
             result = {"error": "control request failed"}
         try:
@@ -180,13 +219,36 @@ def ws_logger() -> logging.Logger:
     return log
 
 
-async def serve(host, port, cfg):
+async def serve(host, port, cfg, *, token=None):
+    """Serve app sessions on loopback `host`:`port` until cancelled. `token`
+    (default: brain_token()) is what every handshake must present; it is
+    written to token_path(port) once the port is ours, and removed on the way
+    out while it is still ours."""
+    check_host(host)
+    token = token or brain_token()
+    remember_secret(token)  # scrubbed from anything redact() sees, logs included
+    install_log_redaction()
     hub = Hub(cfg)
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
-        if sys.platform == "win32":
-            control = await _start_windows_control(hub, path)
-        else:
-            control = await asyncio.start_unix_server(hub.control, path)
-        async with control:
-            await asyncio.Future()
+    async with listen(
+        hub.websocket,
+        host,
+        port,
+        max_size=8 << 20,
+        origins=[None],
+        logger=ws_logger(),
+        process_request=authorizer(token),
+    ) as server:
+        # Written only after the bind succeeded: a second brain that finds the
+        # port taken must not overwrite the running brain's token.
+        bound = server.sockets[0].getsockname()[1] if port == 0 else port
+        write_token(bound, token)
+        try:
+            if sys.platform == "win32":
+                control = await _start_windows_control(hub, path)
+            else:
+                control = await asyncio.start_unix_server(hub.control, path)
+            async with control:
+                await asyncio.Future()
+        finally:
+            remove_token(bound, token)

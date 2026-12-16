@@ -17,6 +17,21 @@ from pathlib import Path
 from typing import Any
 
 from .clock import SessionClock
+from .redact import redact_cached
+
+
+def _scrub(value: Any) -> Any:
+    """`value` with every string run through redact (str() for anything JSON
+    cannot hold, as json.dumps(default=str) did)."""
+    if isinstance(value, str):
+        return redact_cached(value)
+    if isinstance(value, dict):
+        return {str(k): _scrub(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(v) for v in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return redact_cached(str(value))
 
 
 class Telemetry:
@@ -39,7 +54,8 @@ class Telemetry:
         if not self._fh:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
-        self._fh.write(json.dumps(rec, default=str) + "\n")
+        # Backstop: whatever a caller passed, no key or brain token reaches the file.
+        self._fh.write(json.dumps(_scrub(rec)) + "\n")
         self._fh.flush()
 
     def close(self) -> None:

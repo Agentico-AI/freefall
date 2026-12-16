@@ -411,8 +411,9 @@ class Brain:
             async with asyncio.timeout(8.0):
                 answers = await self.decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
-            self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
-            self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
+            # error_text: an httpx error names the request URL, and a key must not reach the log.
+            self.print(f"decide {','.join(q.name for q in questions)} failed: {error_text(exc, 160)}")
+            self._log("decision_error", questions=[q.name for q in questions], error=error_text(exc))
             return None
         ms = (time.perf_counter() - t0) * 1000
         self._log(

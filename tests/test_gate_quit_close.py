@@ -151,18 +151,21 @@ def test_a_reported_close_still_asks_with_confirmations_off(monkeypatch, platfor
 )
 def test_a_close_named_after_another_rule_still_asks_with_confirmations_off(monkeypatch, platform, lines):
     """Another rule (multiline text, a delete combo) reads the line first;
-    the close inside it must still ask with confirmations off. Nobody answers
-    here, so asking ends in a refusal."""
+    the line must still ask with confirmations off (the switch does
+    nothing). Nobody answers here, so asking ends in a refusal."""
     as_brain_host(monkeypatch, platform)
     verdicts = asyncio.run(in_order(gate(platform, confirmations=False), lines))
-    *before, last = verdicts
-    assert all(v.action == "allow" for v in before), [(v.action, v.reason) for v in before]
-    assert last.action == "deny" and last.reason.startswith("quits or closes:"), (lines, last)
+    # No line is let through by the switch: the close at the end asks, and so
+    # does an earlier line that makes a delete chord.
+    assert all(v.action == "deny" or "(confirmations off)" not in v.reason for v in verdicts)
+    last = verdicts[-1]
+    assert last.action == "deny" and last.reason.endswith("(not confirmed)"), (lines, last)
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux"])
-def test_a_reported_ctrl_send_does_not_ask_with_confirmations_off(monkeypatch, platform):
-    # Only quit and close override the switch; a send shortcut follows it.
+def test_a_reported_ctrl_send_still_asks_with_confirmations_off(monkeypatch, platform):
+    # Confirmations cannot be turned off: a send shortcut asks like a close.
     as_brain_host(monkeypatch, platform)
     verdicts, asked = wire_check(["ctrl"], ["press enter"], confirmations=False, platform=platform)
-    assert verdicts[0].action == "allow" and verdicts[0].reason.startswith("sends:") and asked == []
+    assert verdicts[0].action == "deny" and verdicts[0].reason.startswith("sends:")
+    assert asked and asked[0][0] == "press enter"

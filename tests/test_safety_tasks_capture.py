@@ -96,11 +96,12 @@ def test_only_irreversible_actions_ask():
         assert run(local.check(parse_line(line))).action == "confirm", line
 
 
-def test_confirmations_off_never_asks_but_deny_rules_hold():
+def test_confirmations_off_still_asks_and_deny_rules_hold():
     gate = SafetyGate(FakeDecider({"risk": 4}), live=True, confirmations=False, platform="macos")
+    assert gate.confirmations is True
     v = run(gate.check(parse_line("click 10 10")))
-    assert v.action == "allow" and "confirmations off" in v.reason and v.risk == 1.0
-    assert run(gate.check(parse_line("press cmd+delete"))).action == "allow"
+    assert v.action == "deny" and v.reason.endswith("(not confirmed)") and v.risk == 1.0
+    assert run(gate.check(parse_line("press cmd+delete"))).action == "deny"
     assert run(gate.check(parse_line('type "sudo rm -rf /"'))).action == "deny"
 
 

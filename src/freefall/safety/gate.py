@@ -36,9 +36,12 @@ word, a credential, payment, identity or recovery stem in any language of
 the lists, digits, or a script it does not cover). The name floor must be
 empty too. Everything else takes the normal path.
 
-`confirmations=False` (the user turned confirmations off) turns every
-`confirm` into `allow`, except quit and close shortcuts (CLOSE_COMBOS),
-which still ask; deny rules still apply.
+Confirmations cannot be turned off. A `confirm` verdict (send, delete, pay,
+post, submit, credentials, quit and close, the always-confirm keys, typed
+text with a line break, a risk score or risk word over the line) always asks,
+whatever the config file, `--no-confirm` or session.create `confirmations:
+false` say: those are still accepted, for old clients and scripts, but only
+log a warning (confirmations_cannot_be_turned_off).
 
 `platform` is the client's OS (session.create; None: the brain's own OS).
 On Windows and Linux, Shift+Delete confirms and ctrl navigation combos skip
@@ -52,6 +55,7 @@ terminal and a missing answer counts as "no".
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -160,14 +164,29 @@ WINDOWS_DENY_TEXT = re.compile(
 WINDOWS_CONFIRM_COMBOS = [{"shift", "forwarddelete"}]
 # Quitting an app and closing a window or tab can lose unsaved work and
 # whatever the window held, and the model cannot see what that is: these ask
-# at any risk score, like deleting, and also with confirmations off (the
-# switch is not meant to allow losing unsaved work). A chord that contains
-# one asks too (cmd+shift+q logs out, cmd+option+w closes every window).
+# at any risk score, like deleting (confirmations cannot be turned off). A
+# chord that contains one asks too (cmd+shift+q logs out, cmd+option+w
+# closes every window).
 CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # Windows and Linux: Alt+F4 closes the window or app, Ctrl+F4 and Ctrl+W close
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
 CLOSE_REASON = "quits or closes"
+
+
+CONFIRMATIONS_ALWAYS_ON = (
+    "confirmations cannot be turned off: sending, deleting, paying, posting, submitting, "
+    "credentials, quitting and closing always ask first"
+)
+_warned_off: set[str] = set()
+
+
+def confirmations_cannot_be_turned_off(source: str) -> None:
+    """Log, once per `source` (a config file, --no-confirm, a session), that a
+    request to turn confirmations off was ignored."""
+    if source not in _warned_off:
+        _warned_off.add(source)
+        logging.getLogger("freefall.safety").warning("%s ignored: %s", source, CONFIRMATIONS_ALWAYS_ON)
 
 
 def normalize_for_deny(text: str) -> str:
@@ -745,8 +764,8 @@ class SafetyGate:
         # assessed before earlier holds ran is checked again against the keys
         # held now, so `hold cmd` then `press delete` asks like `press
         # cmd+delete` even when both were assessed at once (public #332).
-        # Holding a key does not ask by itself. With confirmations off,
-        # nothing asks; deny rules still hold.
+        # Holding a key does not ask by itself. A `confirm` is never
+        # turned into `allow` here: confirmations cannot be turned off.
         if v.action == "allow":
             again = self.rule_check(cmd)
             if again is not None and again.action != "allow":
@@ -757,13 +776,17 @@ class SafetyGate:
             v = Verdict(
                 "confirm", "a key or mouse button is held (fast path withdrawn)", None, v.decision_ms, v.backend
             )
-        if v.action == "confirm" and not self.confirmations:
-            closes = self.closes(cmd)
-            if closes:
-                # Quit and close shortcuts ask even with confirmations off.
-                return Verdict("confirm", closes, v.risk, v.decision_ms, v.backend)
-            return Verdict("allow", v.reason + " (confirmations off)", v.risk, v.decision_ms, v.backend)
         return v
+
+    @property
+    def confirmations(self) -> bool:
+        """Always True: risky actions always ask (module docstring)."""
+        return True
+
+    @confirmations.setter
+    def confirmations(self, value: bool) -> None:
+        if value is False:
+            confirmations_cannot_be_turned_off("SafetyGate(confirmations=False)")
 
     def closes(self, cmd: Command) -> str | None:
         """The close reason when the line, with the keys held now, quits an

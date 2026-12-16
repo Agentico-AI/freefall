@@ -148,3 +148,15 @@ def _tests_do_not_depend_on_the_host(request: pytest.FixtureRequest, monkeypatch
     yield
     if problems:
         pytest.fail("this test depends on the OS it runs on:\n  " + "\n  ".join(sorted(set(problems))))
+
+
+@pytest.fixture(autouse=True)
+def _private_brain_token_dir(tmp_path_factory, monkeypatch):
+    """Brain token files go to a temp folder, never the user's real one: a
+    test brain must not overwrite (or delete) the token of a brain the user
+    is running on this machine."""
+    import freefall.server.auth as auth
+
+    folder = tmp_path_factory.mktemp("brain-tokens")
+    monkeypatch.setattr(auth, "token_dir", lambda: folder)
+    monkeypatch.delenv(auth.TOKEN_ENV, raising=False)

@@ -5,7 +5,7 @@ from time import perf_counter
 
 import httpx
 
-from ..providers._http import client
+from ..providers._http import client, raise_for_status
 from ..providers.openai_responses import image_part
 from .structured import answers, levels, validate
 
@@ -49,7 +49,7 @@ class OpenAIDecisions:
             headers={"Authorization": f"Bearer {key}"},
             timeout=httpx.Timeout(30.0, connect=10.0),
         )
-        response.raise_for_status()
+        raise_for_status(response, "decision")  # never the URL: it may carry a key
         return answers(questions, response.json()["answers"], self.name, start)
 
 

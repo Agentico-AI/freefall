@@ -77,6 +77,20 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     return redact_provider_text(text)[:limit]
 
 
+def raise_for_status(resp: httpx.Response, what: str = "request") -> None:
+    """httpx's raise_for_status without the request URL in the message (it
+    may carry a key): a ProviderError naming the status, the host and the
+    error the server gave, scrubbed. Needs a read (non-streamed) response."""
+    if resp.is_success:
+        return
+    detail = _safe_error_text(resp.content) if resp.content else ""
+    try:
+        host = resp.request.url.host
+    except RuntimeError:  # a response built without a request
+        host = "the server"
+    raise ProviderError(f"{what} failed: HTTP {resp.status_code} from {host}" + (f": {detail}" if detail else ""))
+
+
 async def _sse_data(resp: httpx.Response) -> AsyncIterator[str | None]:
     """Mark event boundaries with None, including a missing final blank line."""
     async for line in resp.aiter_lines():

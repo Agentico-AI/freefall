@@ -22,6 +22,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ..config import ws_proxy
 from ..providers.base import ProviderError
+from ..redact import redact_provider_text
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage
 
@@ -226,7 +227,9 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
-                yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
+                # A message may quote the auth header back: scrubbed.
+                text = str(err.get("code") or redact_provider_text(str(err.get("message") or ""))[:200] or "error")
+                yield LiveEvent("error", text=text)
 
     async def close(self) -> None:
         cm, self._cm, self._ws = self._cm, None, None

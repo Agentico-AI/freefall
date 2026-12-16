@@ -206,7 +206,7 @@ def test_working_directory_config_cannot_reroute_keys_or_weaken_checks(monkeypat
     assert "ignoring decider, risk_threshold, confirmations, dexter_url, keys, base_urls" in capsys.readouterr().err
     # An explicit --config path keeps full trust.
     explicit = load_config(tmp_path / "freefall.toml")
-    assert explicit.decider == "fake" and explicit.confirmations is False
+    assert explicit.decider == "fake" and explicit.confirmations is True  # never off, even when trusted
 
 
 def test_working_folder_config_cannot_pick_where_voice_or_screen_go(tmp_path, monkeypatch, capsys):

@@ -152,15 +152,17 @@ def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     asyncio.run(run())
 
 
-def test_confirmations_off_never_asks():
+def test_confirmations_off_still_asks(monkeypatch):
+    # session.create confirmations: false is accepted from old clients and ignored.
+    as_brain_host(monkeypatch, "macos")
+
     async def run():
         async with client("background", confirmations=False) as (ws, s):
-            assert s.confirmations is False and s.capture_mode == "screen"
+            assert s.confirmations is True and s.capture_mode == "screen"
             work = asyncio.create_task(s.call("act", lines=[DELETE]))
-            command = (await until(ws, "computer.commands"))["cmds"][0]
-            assert command["line"] == DELETE
-            await ack(ws, command)
-            assert (await work) == [f"{DELETE} (ok)"]
+            q = await until(ws, "confirm.request")
+            await send(ws, "confirm.reply", confirm_id=q["confirm_id"], approved=False)
+            assert "denied" in (await work)[-1]
 
     asyncio.run(run())
 
@@ -290,14 +292,16 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
 
         monkeypatch.setattr(server, "listen", capture_port)
         monkeypatch.setattr(server, "socket_path", lambda port: Path(directory) / "test.sock")
-        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config()))
+        token = "t" * 40
+        auth = {"Authorization": f"Bearer {token}"}
+        task = asyncio.create_task(server.serve("127.0.0.1", 0, Config(), token=token))
         try:
             uri = f"ws://127.0.0.1:{await asyncio.wait_for(ready, 5)}/v1/session"
             with pytest.raises(InvalidStatus) as error:
-                await connect(uri, origin="https://example.invalid", proxy=None)
+                await connect(uri, origin="https://example.invalid", proxy=None, additional_headers=auth)
             assert error.value.response.status_code == 403
             for bad in (b"{}", '{"type":"session.create","data":null}', "[" * 2000):
-                async with connect(uri, proxy=None) as ws:
+                async with connect(uri, proxy=None, additional_headers=auth) as ws:
                     await ws.send(bad)
                     with pytest.raises(ConnectionClosedError):
                         await ws.recv()

@@ -198,7 +198,9 @@ async def _ping(spec: str, cfg: Config) -> tuple[bool, str]:
             return False, "FAIL no text returned within the 20-token ping limit"
         return True, f"ok  first token {first or 0:.0f} ms, total {total:.0f} ms, reply {text.strip()[:20]!r}"
     except Exception as exc:
-        return False, f"FAIL {type(exc).__name__}: {str(exc)[:160]}"
+        from .redact import error_text
+
+        return False, "FAIL " + error_text(exc, 160)  # scrubbed before it is cut
 
 
 def _is_loopback(url: str) -> bool:
@@ -215,6 +217,9 @@ def _is_loopback(url: str) -> bool:
 
 
 def _local_server_status(r, url: str) -> str:
+    from .redact import redact
+
+    url = redact(url)  # a base URL may carry ?key= or user:password@
     if r.status_code != 200:
         return f"HTTP {r.status_code} ({url})"
     try:
@@ -530,7 +535,9 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
     if vendor != LOCAL_VENDOR:
-        where = "sent to " + (cfg.base_url(vendor) or vendor)
+        from .redact import redact
+
+        where = "sent to " + redact(cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
         missing = key is not None and cfg.api_key(key) is None
         line = f"{cfg.stt}, audio is {where}{lang}" + (" (key missing)" if missing else "")
@@ -602,6 +609,13 @@ def _port_open(host: str, port: int) -> bool:
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex((host, port)) == 0
+
+
+def _safe_error(exc: BaseException) -> str:
+    """An exception as one line with keys and URL paths scrubbed (redact.error_text)."""
+    from .redact import error_text
+
+    return error_text(exc)
 
 
 def cmd_doctor(args) -> int:
@@ -798,7 +812,6 @@ async def _run_async(args, cfg: Config) -> int:
         mode=cfg.risk_check,
         confirm=terminal_confirm,
         live=live,
-        confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
         fast_path=cfg.risk_fast_path,
     )
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
@@ -878,7 +891,7 @@ async def _run_async(args, cfg: Config) -> int:
                 )
                 return 3
             except Exception as exc:
-                out(f"voice input unavailable: {exc}")
+                out(f"voice input unavailable: {_safe_error(exc)}")
                 return 2
             if task_text is None:
                 out("no utterance addressed to the agent; nothing to do")
@@ -1010,7 +1023,7 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
             if not first.done():
                 first.set_exception(exc)
             elif not first.cancelled():
-                out(f"voice input stopped: {exc}")
+                out(f"voice input stopped: {_safe_error(exc)}")
         else:
             if not first.done():
                 if pipe.stt_failures:
@@ -1038,6 +1051,10 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 
 def cmd_run(args) -> int:
+    if getattr(args, "no_confirm", False):
+        from .safety.gate import CONFIRMATIONS_ALWAYS_ON
+
+        print(f"warning: --no-confirm is ignored: {CONFIRMATIONS_ALWAYS_ON}", file=sys.stderr)
     cfg = _config_from_args(args)
     if args.voice or args.voice_file:
         from .audio import local_speech
@@ -1268,7 +1285,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--runs-dir")
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument(
-        "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
+        "--no-confirm",
+        action="store_true",
+        help="ignored: confirmations cannot be turned off (kept so old scripts still run)",
     )
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.set_defaults(func=cmd_run)
@@ -1551,8 +1570,17 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    import signal
+    import threading
 
+    from .server import TokenError, brain_token, check_host, serve, token_path
+
+    try:
+        check_host(args.host)
+        token = brain_token()
+    except (TokenError, ValueError) as exc:  # never holds the token itself
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     cfg = _config_from_args(args)
     if getattr(args, "runs_dir", None):
         cfg.log_sessions = True
@@ -1583,8 +1611,14 @@ def cmd_serve(args):
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
     )
+    print(f"clients send Authorization: Bearer <the token in {token_path(args.port)}>", flush=True)
+    previous = None
+    if sys.platform != "win32" and threading.current_thread() is threading.main_thread():
+        # SIGTERM (the app quitting, exit-with-app) exits through serve's
+        # cleanup, which removes the token file.
+        previous = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(args.host, args.port, cfg, token=token))
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
@@ -1598,6 +1632,9 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def cmd_speech_model(args):
@@ -1662,6 +1699,9 @@ def cmd_mcp(args):
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .redact import install_log_redaction
+
+    install_log_redaction()  # no key or brain token in any log line, whatever logs it
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)

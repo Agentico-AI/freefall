@@ -9,6 +9,7 @@ reads keys from) and common token shapes with `[redacted]`, and keeps the rest
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 
@@ -17,6 +18,8 @@ MARK = "[redacted]"
 # Env var names that hold keys, beyond the defaults in config.DEFAULT_KEY_ENVS.
 # Config.set_key_env adds names chosen with --key-env or a config file.
 _extra_envs: set[str] = set()
+# Literal secrets that live in no env var: the brain's generated WebSocket token.
+_extra_values: set[str] = set()
 _SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET")
 _MIN_SECRET_LEN = 8  # shorter values are not keys and would scrub ordinary words
 
@@ -51,7 +54,7 @@ def _scrub_url_credentials(match: re.Match[str]) -> str:
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # Authorization: Bearer <token>, Basic <token>
     (re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}", re.I), r"\1 " + MARK),
-    # Authorization: <scheme> <token> — scrub the token, keep the scheme word, so
+    # Authorization: <scheme> <token>: scrub the token, keep the scheme word, so
     # the value pattern below cannot eat the scheme and leave the token plain.
     (re.compile(r"(authorization\"?\s*[:=]\s*\"?" + _AUTH_SCHEMES + r"\s+)[^\s\"',;&}]{6,}", re.I), r"\1" + MARK),
     # Authorization: a scheme not listed above. An unknown scheme cannot be
@@ -116,6 +119,12 @@ def remember_env(name: str) -> None:
         _extra_envs.add(name)
 
 
+def remember_secret(value: str) -> None:
+    """Treat the literal `value` as a secret from now on (8+ characters)."""
+    if value and len(value) >= _MIN_SECRET_LEN:
+        _extra_values.add(value)
+
+
 def _secret_env_names() -> set[str]:
     from .config import DEFAULT_KEY_ENVS
 
@@ -126,7 +135,7 @@ def _secret_env_names() -> set[str]:
 
 def configured_secrets() -> list[str]:
     """Values of every key env var that is set, longest first."""
-    values = {os.environ.get(n, "") for n in _secret_env_names()}
+    values = {os.environ.get(n, "") for n in _secret_env_names()} | _extra_values
     return sorted((v for v in values if len(v) >= _MIN_SECRET_LEN), key=len, reverse=True)
 
 
@@ -155,12 +164,32 @@ def proxy_passwords() -> list[str]:
 def redact(text: str, extra: tuple[str, ...] | list[str] = ()) -> str:
     """`text` with configured key values, the passwords of the proxies in use,
     `extra` values, URL credentials and token shapes scrubbed."""
+    return _redact(text, (*proxy_passwords(), *extra))
+
+
+_cached_proxies: tuple[str, ...] | None = None
+
+
+def redact_cached(text: str) -> str:
+    """`redact` for hot paths (every run-log string): the proxy passwords are
+    read once per process, not on every call. Text longer than MAX_SCAN is
+    scrubbed in pieces rather than cut."""
+    global _cached_proxies
+    if not text:
+        return text
+    if _cached_proxies is None:
+        _cached_proxies = tuple(proxy_passwords())
+    if len(text) <= MAX_SCAN:
+        return _redact(text, _cached_proxies)
+    return "".join(_redact(text[i : i + MAX_SCAN], _cached_proxies) for i in range(0, len(text), MAX_SCAN))
+
+
+def _redact(text: str, candidates) -> str:
     if not text:
         return text
     text = text[:MAX_SCAN]
     # Longest first across ALL sources: replacing a short prefix value first
     # would leave the tail of a longer secret it prefixes visible.
-    candidates = (*proxy_passwords(), *extra)
     values = sorted(
         {*configured_secrets(), *(v for v in candidates if v and len(v) >= _MIN_SECRET_LEN)}, key=len, reverse=True
     )
@@ -343,3 +372,73 @@ def error_text(exc: BaseException, limit: int = 300) -> str:
         text += f" ({host})"
     text = _URL.sub(_url_origin, redact(text))
     return " ".join(text.split())[:limit]
+
+
+class LogRedactor(logging.Filter):
+    """Scrubs every log record as `redact` would: key env var values, the
+    brain token (remember_secret), proxy passwords, `sk-...`, `Bearer <x>`,
+    `?key=<x>` and the other token shapes, in the message, its arguments and
+    the formatted traceback (an httpx error's text holds the request URL).
+    Never drops a record. Proxy passwords are read once, when it is made:
+    looking them up per record would cost every log line a system call."""
+
+    def __init__(self):
+        super().__init__("freefall.redact")
+        self.proxies = tuple(proxy_passwords())
+
+    def scrub(self, text: str) -> str:
+        return _redact(text, self.proxies)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if getattr(record, "_freefall_redacted", False):
+            return True
+        record._freefall_redacted = True
+        try:
+            message = record.getMessage()
+        except Exception:  # a bad format string: logging reports it itself
+            message = None
+        if message is not None:
+            clean = self.scrub(message)
+            if clean != message or record.args:
+                record.msg, record.args = clean, None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = self.scrub(record.exc_text)
+        if record.stack_info:
+            record.stack_info = self.scrub(record.stack_info)
+        return True
+
+
+_log_redactor: LogRedactor | None = None
+LOGGERS = ("freefall", "websockets", "httpx", "httpcore", "mcp", "uvicorn", "asyncio")
+
+
+def install_log_redaction() -> LogRedactor:
+    """Scrub secrets from every log record this process makes, from now on.
+
+    The filter goes on the root logger, its handlers and the freefall and
+    library loggers (LOGGERS), and wraps the log record factory, so a record
+    is scrubbed when it is made, whichever logger made it and whichever
+    handler (added now or later, or logging's last-resort stderr) writes it:
+    a filter on the root logger alone never sees records from child loggers.
+    Safe to call more than once."""
+    global _log_redactor
+    if _log_redactor is None:
+        _log_redactor = redactor = LogRedactor()
+        make = logging.getLogRecordFactory()
+
+        def factory(*args, **kwargs):
+            record = make(*args, **kwargs)
+            redactor.filter(record)
+            return record
+
+        logging.setLogRecordFactory(factory)
+    root = logging.getLogger()
+    for logger in (root, *(logging.getLogger(name) for name in LOGGERS)):
+        if _log_redactor not in logger.filters:
+            logger.addFilter(_log_redactor)
+        for handler in logger.handlers:
+            if _log_redactor not in handler.filters:
+                handler.addFilter(_log_redactor)
+    return _log_redactor

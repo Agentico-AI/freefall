@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from ..providers._http import raise_for_status
 from .structured import answers, levels, validate
 
 
@@ -95,7 +96,7 @@ class JevDecider:
                 json=body,
                 headers=headers,
             )
-            response.raise_for_status()
+            raise_for_status(response, "decision")  # never the URL: it may carry a key
             return systemone_answers(questions, response.json(), self.name, start)
 
 

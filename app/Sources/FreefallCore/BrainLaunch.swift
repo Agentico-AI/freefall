@@ -160,6 +160,21 @@ public enum BrainLaunch {
         return (host == "localhost" ? "127.0.0.1" : host, u.port ?? 8765)
     }
 
+    /// The brain's WebSocket token, sent as `Authorization: Bearer <token>`:
+    /// FREEFALL_BRAIN_TOKEN when set (a brain the app starts inherits the
+    /// app's environment, so it uses the same value), else the file a local
+    /// brain writes when it starts, ~/Library/Application Support/Freefall/brain-<port>.token.
+    /// Read on every connect, so a restarted brain's new token is picked up. Nil when neither exists.
+    public static func brainToken(url: URL, env: [String: String] = ProcessInfo.processInfo.environment,
+                                  read: (URL) -> String? = { try? String(contentsOf: $0, encoding: .utf8) }) -> String? {
+        if let t = env["FREEFALL_BRAIN_TOKEN"], !t.isEmpty { return t }
+        guard let ep = localEndpoint(url.absoluteString) else { return nil }
+        let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Freefall/brain-\(ep.port).token")
+        let t = read(file)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return t.isEmpty ? nil : t
+    }
+
     /// Where `make app` / `scripts/install.sh` recorded the brain.
     public struct Install: Codable, Equatable, Sendable {
         public var python: String?

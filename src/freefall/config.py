@@ -206,9 +206,10 @@ class Config:
     # skips the decider call; pixel lines never do (docs/safety.md layer 4).
     # False: every mutating command waits for the decider.
     risk_fast_path: bool = True
-    # Ask before irreversible, high-risk actions (send, delete, pay,
-    # credentials). False: never ask; deny rules still apply. A client can
-    # turn it off per session (session.create `confirmations: false`).
+    # Kept for old config files only: risky actions (send, delete, pay,
+    # post, submit, credentials, quit and close) always ask first.
+    # `confirmations = false` is ignored with a warning (load_config), as are
+    # --no-confirm and session.create `confirmations: false`.
     confirmations: bool = True
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
@@ -497,6 +498,11 @@ def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None
             f"stt_early must be auto, on or off, not {cfg.stt_early!r} (check FREEFALL_STT_EARLY or the config file)"
         )
     cfg.stt_early = early
+    if cfg.confirmations is not True:
+        from .safety.gate import confirmations_cannot_be_turned_off
+
+        confirmations_cannot_be_turned_off("confirmations = false in the config")
+        cfg.confirmations = True
     return cfg
 
 
