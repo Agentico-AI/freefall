@@ -181,13 +181,13 @@ def redact_cached(text: str) -> str:
         _cached_proxies = tuple(proxy_passwords())
     if len(text) <= MAX_SCAN:
         return _redact(text, _cached_proxies)
+    # Known values first, over the whole text: a secret that straddles a
+    # MAX_SCAN boundary would otherwise slip through both pieces intact.
+    text = _replace_values(text, _cached_proxies)
     return "".join(_redact(text[i : i + MAX_SCAN], _cached_proxies) for i in range(0, len(text), MAX_SCAN))
 
 
-def _redact(text: str, candidates) -> str:
-    if not text:
-        return text
-    text = text[:MAX_SCAN]
+def _replace_values(text: str, candidates) -> str:
     # Longest first across ALL sources: replacing a short prefix value first
     # would leave the tail of a longer secret it prefixes visible.
     values = sorted(
@@ -196,6 +196,13 @@ def _redact(text: str, candidates) -> str:
     for value in values:
         if value in text:
             text = text.replace(value, MARK)
+    return text
+
+
+def _redact(text: str, candidates) -> str:
+    if not text:
+        return text
+    text = _replace_values(text[:MAX_SCAN], candidates)
     if "://" in text:
         text = _TOKEN.sub(_scrub_url_credentials, text)
     for pattern, repl in _PATTERNS:

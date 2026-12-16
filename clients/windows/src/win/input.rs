@@ -280,21 +280,21 @@ impl WinInput {
             )?;
         }
         let (screen, layout) = screen_and_layout();
-        // Keys are checked again before every SendInput chunk (a batch is
-        // split at its waits): if the target lost the foreground in between,
-        // no more keys go out; 0 accepted reads as cut short and held input is
-        // let go of. Pointer records were hit-tested against the target above.
-        let mut guarded = |records: &[Record]| {
-            let has_keys = records.iter().any(|r| matches!(r, Record::Key { .. }));
-            // SAFETY: a plain read; the window is checked against the target.
-            if let Some(t) = target
-                && has_keys
-                && !owned_by(unsafe { GetForegroundWindow() }, t)
-            {
-                return 0;
-            }
-            send(records)
+        // Checked when each slice goes out, not only when planned: a person's
+        // key or click stops it (the hooks set USER_PRESSED), keys need the
+        // target in front, and a press needs the target under the pointer.
+        // Cut short, held input is let go of. Not Private mode: only the stop.
+        super::monitor::USER_PRESSED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let stop = || super::monitor::USER_PRESSED.load(std::sync::atomic::Ordering::SeqCst);
+        // SAFETY (both): plain reads; the windows are checked against the target.
+        let keys_ok = || target.is_none_or(|t| owned_by(unsafe { GetForegroundWindow() }, t));
+        let press_ok = || {
+            target.is_none_or(|t| {
+                let mut p = POINT::default();
+                unsafe { GetCursorPos(&mut p).is_ok() && owned_by(WindowFromPoint(p), t) }
+            })
         };
+        let mut guarded = |records: &[Record]| keys::send_guarded(records, &mut send, &stop, &keys_ok, &press_ok);
         keys::drive(
             events,
             screen,
@@ -348,11 +348,12 @@ impl WinInput {
         let names = self.held.names();
         let (screen, layout) = screen_and_layout();
         let records = records_for(&self.held, screen, &layout_fn(layout));
-        // Forget them either way: retrying a blocked release would only repeat.
-        self.held.clear();
         if send(&records) < records.len() {
+            // Keep them: the next stop, takeover, `release all` or exit tries
+            // again (a key up for a key that is already up does nothing).
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
+        self.held.clear();
         Ok(names)
     }
 }

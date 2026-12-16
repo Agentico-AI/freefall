@@ -3,7 +3,7 @@
 //! goes to the session through a channel, via [`crate::hooks`]. Esc twice
 //! stops everything; other user input while the agent works takes over.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -23,6 +23,31 @@ static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
+/// Key and button presses that Windows did not flag injected: a person.
+static PHYSICAL: AtomicU64 = AtomicU64::new(0);
+/// Injected events that are not the agent's own: another program.
+static FOREIGN: AtomicU64 = AtomicU64::new(0);
+/// Set by the hooks the moment a person presses a key or button, read by the
+/// input backend between SendInput slices, so a long batch stops at once
+/// instead of after it was all sent.
+pub static USER_PRESSED: AtomicBool = AtomicBool::new(false);
+
+fn count(press: bool, injected: bool, ours: bool) {
+    if injected && !ours {
+        FOREIGN.fetch_add(1, Ordering::SeqCst);
+    }
+    if press && !ours {
+        USER_PRESSED.store(true, Ordering::SeqCst);
+        if !injected {
+            PHYSICAL.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// (physical presses, foreign injected events) seen so far.
+pub fn input_counts() -> (u64, u64) {
+    (PHYSICAL.load(Ordering::SeqCst), FOREIGN.load(Ordering::SeqCst))
+}
 
 fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
@@ -42,6 +67,8 @@ unsafe extern "system" fn keyboard(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         // SAFETY: for HC_ACTION, lparam points to a KBDLLHOOKSTRUCT.
         let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let ours = hooks::is_ours(tag_book(), true, k.flags.0, k.dwExtraInfo);
+        let down = matches!(wparam.0 as u32, hooks::WM_KEYDOWN | hooks::WM_SYSKEYDOWN);
+        count(down, k.flags.0 & hooks::LLKHF_INJECTED != 0, ours);
         forward(hooks::keyboard(wparam.0 as u32, k.vkCode, ours, now()));
     }
     // SAFETY: always pass the event on; the monitor never swallows input.
@@ -53,6 +80,12 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
         let ours = hooks::is_ours(tag_book(), false, m.flags, m.dwExtraInfo);
+        let press = matches!(
+            wparam.0 as u32,
+            hooks::WM_LBUTTONDOWN | hooks::WM_RBUTTONDOWN | hooks::WM_MBUTTONDOWN | hooks::WM_XBUTTONDOWN
+        );
+        let injected = m.flags & (hooks::LLMHF_INJECTED | hooks::LLMHF_LOWER_IL_INJECTED) != 0;
+        count(press, injected, ours);
         forward(hooks::mouse(wparam.0 as u32, ours, now()));
     }
     // SAFETY: as above.

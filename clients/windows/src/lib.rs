@@ -59,8 +59,12 @@ pub fn disclosure(a: &Args) -> String {
 pub const CONSENT_TIMEOUT_S: u64 = 60;
 
 /// The consent prompt for live input, shown before anything is posted.
-pub fn consent_text(a: &Args) -> String {
+/// `instance`: the bound process's image path and pid.
+pub fn consent_text(a: &Args, instance: Option<(&str, u32)>) -> String {
     let app = a.private.as_deref().unwrap_or("?");
+    let which = instance
+        .map(|(path, pid)| format!("\n\nApp: {path} (process {pid})"))
+        .unwrap_or_default();
     let how = match a.mode {
         freefall_client_core::protocol::Mode::Drive => "move your mouse pointer and type with your keyboard",
         _ => "send clicks and keys to it in the background",
@@ -69,7 +73,7 @@ pub fn consent_text(a: &Args) -> String {
         "Freefall wants to {how} in {app} only, for this run (at most {} seconds).\n\n\
          It refuses anything outside {app}, and it refuses risky steps such as send, delete, pay or post.\n\
          Press Esc twice at any time to stop everything. Touching your mouse or keyboard pauses it.\n\n\
-         Allow live input for this run? If nobody answers in {CONSENT_TIMEOUT_S} seconds, the answer is No.",
+         Allow live input for this run? If nobody answers in {CONSENT_TIMEOUT_S} seconds, the answer is No.{which}",
         a.seconds
     )
 }
@@ -98,24 +102,39 @@ pub fn main() -> i32 {
 
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    use freefall_client_core::protocol::Mode;
     win::init()?;
+    // The hooks run first: Esc twice works from the start, and the consent
+    // prompt can tell a person's Yes from a program's.
+    let monitor = win::monitor::Monitor::start()?;
     let mut a = a.clone();
-    if !a.mode.posts_nothing() {
+    let target = if a.mode.posts_nothing() {
+        a.private.as_deref().map(win::find_target).transpose()?
+    } else {
         // parse_args already required --allow-live-input and --private.
-        if !win::consent::ask(&consent_text(&a), CONSENT_TIMEOUT_S) {
-            return Err("live input was not allowed in the consent prompt".into());
+        // Exactly one instance, named in the prompt, and the same one after.
+        let name = a.private.clone().unwrap_or_default();
+        let (t, path) = win::only_instance(&name)?;
+        if !win::consent::ask(
+            &consent_text(&a, Some((&path, t.pid))),
+            CONSENT_TIMEOUT_S,
+            &win::monitor::input_counts,
+        ) {
+            return Err("live input was not allowed in the consent prompt (a person must click Yes)".into());
+        }
+        if win::only_instance(&name)?.0 != t {
+            return Err("the app changed while the consent prompt was open; start again".into());
         }
         a.drive_consent = true;
-    }
+        Some(t)
+    };
     let a = &a;
-    let target = a.private.as_deref().map(win::find_target).transpose()?;
-    if a.mode == freefall_client_core::protocol::Mode::Drive
+    if a.mode == Mode::Drive
         && let Some(t) = target
     {
         win::input::bring_to_front(t)?;
     }
-    let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
-    let monitor = win::monitor::Monitor::start()?;
+    let backends = win::backends(target, a.mode == Mode::Background)?;
     let live = !a.mode.posts_nothing();
     let overlay = win::overlay::Overlay::start(live, a.private.clone())?;
     let hooks = RunHooks {
@@ -165,7 +184,8 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let t = consent_text(&runner::parse_args(&a).unwrap());
+        let t = consent_text(&runner::parse_args(&a).unwrap(), Some((r"C:\Windows\notepad.exe", 42)));
+        assert!(t.contains(r"C:\Windows\notepad.exe (process 42)"), "{t}");
         assert!(t.contains("in notepad only") && t.contains("45 seconds"), "{t}");
         assert!(t.contains("Esc twice") && t.contains("pauses"));
         assert!(t.contains("risky steps"));

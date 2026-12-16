@@ -143,3 +143,14 @@ def test_doctor_prints_no_key(monkeypatch, capsys, keys):
     cli.main(["doctor"])
     captured = capsys.readouterr()
     assert KEY not in captured.out + captured.err and GEMINI_KEY not in captured.out + captured.err
+
+
+def test_a_secret_split_across_a_scan_boundary_is_still_scrubbed(keys):
+    from freefall.redact import MAX_SCAN, redact_cached
+
+    token = "bt" + "Q7xZp3Lm9Vr2Kd8Wn4Ty6Hs1Fg5Jc0Ab"  # bare, no key prefix: only the literal match catches it
+    remember_secret(token)
+    text = "x" * (MAX_SCAN - len(token) // 2) + token + " tail"
+    out = redact_cached(text)
+    assert token not in out
+    assert token[: len(token) // 2] not in out[MAX_SCAN - 40 : MAX_SCAN + 40] or MARK in out

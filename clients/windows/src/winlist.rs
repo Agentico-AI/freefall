@@ -176,9 +176,62 @@ pub fn find_target(
         .ok_or_else(|| format!("no visible window of an app named {name:?}; start it first"))
 }
 
+/// Every running instance of `name` with a visible window, topmost first,
+/// each once. Live input binds only when there is exactly one, so the app the
+/// person agreed to is the app that gets the input.
+pub fn instances(
+    windows: &[(isize, WindowInfo)],
+    name: &str,
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Vec<(TargetBinding, String)> {
+    let mut out: Vec<(TargetBinding, String)> = Vec::new();
+    for (_, w) in windows.iter().filter(|(_, w)| w.on_screen) {
+        if out.iter().any(|(t, _)| *t == w.owner) {
+            continue;
+        }
+        if let Some(path) = image(w.owner.pid).filter(|p| exe_matches(p, name)) {
+            out.push((w.owner, path));
+        }
+    }
+    out
+}
+
+/// The one instance of `name` for live input, with its image path.
+pub fn only_instance(
+    windows: &[(isize, WindowInfo)],
+    name: &str,
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Result<(TargetBinding, String), String> {
+    let mut all = instances(windows, name, image);
+    match all.len() {
+        0 => Err(format!("no visible window of an app named {name:?}; start it first")),
+        1 => Ok(all.remove(0)),
+        n => Err(format!(
+            "{n} copies of {name:?} are running; live input needs exactly one, so close the others first"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_input_needs_exactly_one_instance() {
+        let info = |pid, start| WindowInfo {
+            owner: TargetBinding { pid, start_time: start },
+            rect: [0.0; 4],
+            on_screen: true,
+        };
+        let image = |pid: u32| Some(if pid == 9 { r"C:\x\other.exe" } else { r"C:\Windows\notepad.exe" }.to_string());
+        let one = [(1, info(5, 1)), (2, info(5, 1)), (3, info(9, 1))];
+        let (t, path) = only_instance(&one, "notepad", &image).unwrap();
+        assert_eq!(t.pid, 5);
+        assert!(path.ends_with("notepad.exe"));
+        let two = [(1, info(5, 1)), (2, info(6, 1))];
+        assert!(only_instance(&two, "notepad", &image).unwrap_err().contains("2 copies"));
+        assert!(only_instance(&[], "notepad", &image).is_err());
+    }
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {
         RawWindow {

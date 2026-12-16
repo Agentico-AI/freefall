@@ -110,6 +110,13 @@ pub fn view(e: &OverlayEvent, live: bool, app: Option<&str>, screen: Rect) -> Vi
     }
 }
 
+/// The consent prompt's Yes stands only if a person pressed a key or button
+/// while it was open (`after.0 > before.0`) and no other program injected
+/// input meanwhile (`after.1 == before.1`). Counts are (physical, foreign).
+pub fn person_answered(yes: bool, before: (u64, u64), after: (u64, u64)) -> bool {
+    yes && after.0 > before.0 && after.1 == before.1
+}
+
 /// The banner's window: top centre of the primary monitor `work` area.
 pub fn banner_rect(work: Rect, chars: usize) -> Rect {
     let w = (chars as i32 * CHAR_W + 32).clamp(240, (work[2] - work[0]).max(240));
@@ -162,6 +169,14 @@ mod tests {
         assert!(v.ring.is_none() && v.banner.contains("stopped"));
         let v = view(&OverlayEvent::Paused, true, None, SCREEN);
         assert!(v.banner.contains("took over") && v.banner.contains("dropped"));
+    }
+
+    #[test]
+    fn only_a_person_can_say_yes() {
+        assert!(person_answered(true, (3, 0), (4, 0)));
+        assert!(!person_answered(false, (3, 0), (4, 0)), "No is No");
+        assert!(!person_answered(true, (3, 0), (3, 0)), "Yes with no physical press: automation");
+        assert!(!person_answered(true, (3, 0), (5, 1)), "another program injected input meanwhile");
     }
 
     #[test]

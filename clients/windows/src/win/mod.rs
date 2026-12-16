@@ -38,6 +38,11 @@ pub fn find_target(name: &str) -> Result<TargetBinding, String> {
     winlist::find_target(&probe::windows(), name, &probe::image_path)
 }
 
+/// The one running instance of `name` and its image path (live input).
+pub fn only_instance(name: &str) -> Result<(TargetBinding, String), String> {
+    winlist::only_instance(&probe::windows(), name, &probe::image_path)
+}
+
 /// Capture, UI Automation, input and the process probe. `target` is the
 /// bound instance in Private mode; None for full screen.
 pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backends, String> {

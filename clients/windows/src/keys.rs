@@ -239,6 +239,71 @@ pub fn require_on_target(
     Ok(())
 }
 
+/// Most key records sent in one SendInput call, so a person's key or click
+/// stops a long text within a few characters.
+pub const KEY_SLICE: usize = 16;
+
+/// Does this mouse record press a button or scroll (not a move or release)?
+pub fn presses(r: &Record) -> bool {
+    matches!(r, Record::Mouse { flags, .. } if flags & (0x0002 | 0x0008 | 0x0020 | 0x0800 | 0x1000) != 0)
+}
+
+/// Send one chunk with the checks that must hold at the moment each part
+/// goes out, not when the batch was planned. Key records go in slices of at
+/// most [`KEY_SLICE`], each only while `keys_ok` (the target is in front);
+/// mouse records go one at a time, and a press or scroll only while
+/// `press_ok` (the window under the pointer is the target's). Before every
+/// slice, `stop` (a person pressed a key or button) ends it. Releases (key
+/// and button up) never wait on `keys_ok` or `press_ok`. Returns how many
+/// records went out; fewer than `records.len()` reads as cut short.
+pub fn send_guarded(
+    records: &[Record],
+    send: &mut dyn FnMut(&[Record]) -> usize,
+    stop: &dyn Fn() -> bool,
+    keys_ok: &dyn Fn() -> bool,
+    press_ok: &dyn Fn() -> bool,
+) -> usize {
+    let mut sent = 0;
+    while sent < records.len() {
+        if stop() {
+            return sent;
+        }
+        let rest = &records[sent..];
+        let slice = match rest[0] {
+            Record::Key { .. } => {
+                let n = rest
+                    .iter()
+                    .take(KEY_SLICE)
+                    .take_while(|r| matches!(r, Record::Key { .. }))
+                    .count();
+                let releases_only = rest[..n]
+                    .iter()
+                    .all(|r| matches!(r, Record::Key { flags, .. } if flags & 0x0002 != 0));
+                if !releases_only && !keys_ok() {
+                    return sent;
+                }
+                &rest[..n]
+            }
+            Record::Mouse { .. } => {
+                if presses(&rest[0]) && !press_ok() {
+                    return sent;
+                }
+                &rest[..1]
+            }
+            Record::Sleep { .. } => {
+                sent += 1;
+                continue;
+            }
+        };
+        let accepted = send(slice);
+        sent += accepted.min(slice.len());
+        if accepted < slice.len() {
+            return sent;
+        }
+    }
+    sent
+}
+
 /// Drive mode, pure. Plans every event's records first (an unknown key
 /// refuses the whole batch before anything is sent), then sends them in
 /// SendInput batches split at sleeps. `send` returns how many records
@@ -824,5 +889,42 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+
+    #[test]
+    fn a_guarded_chunk_stops_mid_text_and_rechecks_every_press() {
+        let key = |up: bool| Record::Key { vk: 0, scan: 65, flags: 0x0004 | if up { 0x0002 } else { 0 } };
+        let text: Vec<Record> = (0..40).flat_map(|_| [key(false), key(true)]).collect();
+        let mut calls = Vec::new();
+        let mut send = |r: &[Record]| {
+            calls.push(r.len());
+            r.len()
+        };
+        let all = send_guarded(&text, &mut send, &|| false, &|| true, &|| true);
+        assert_eq!(all, 80);
+        assert!(calls.iter().all(|n| *n <= KEY_SLICE), "{calls:?}");
+
+        // A person presses a key after the second slice: nothing more goes out.
+        let polls = std::cell::Cell::new(0);
+        let stop = || {
+            polls.set(polls.get() + 1);
+            polls.get() > 2
+        };
+        let sent = send_guarded(&text, &mut |r| r.len(), &stop, &|| true, &|| true);
+        assert_eq!(sent, 2 * KEY_SLICE);
+
+        // The target lost the front: no key goes out, but releases still do.
+        assert_eq!(send_guarded(&text, &mut |r| r.len(), &|| false, &|| false, &|| true), 0);
+        let ups = [key(true), key(true)];
+        assert_eq!(send_guarded(&ups, &mut |r| r.len(), &|| false, &|| false, &|| true), 2);
+
+        // A press is re-hit-tested when it goes out; moves and releases are not.
+        let mv = Record::Mouse { dx: 1, dy: 1, data: 0, flags: 0x8001 };
+        let down = Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0x0002 };
+        let up = Record::Mouse { dx: 0, dy: 0, data: 0, flags: 0x0004 };
+        let click = [mv.clone(), down.clone(), up.clone()];
+        assert_eq!(send_guarded(&click, &mut |r| r.len(), &|| false, &|| true, &|| false), 1, "a popup took the point");
+        assert_eq!(send_guarded(&click, &mut |r| r.len(), &|| false, &|| true, &|| true), 3);
+        assert!(presses(&down) && !presses(&up) && !presses(&mv));
     }
 }

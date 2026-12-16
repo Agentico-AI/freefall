@@ -91,6 +91,29 @@ The client sends `Authorization: Bearer <token>` on the WebSocket handshake.
 The token is `FREEFALL_BRAIN_TOKEN` if set, else `--token-file`, else the file
 the brain writes when it starts, `%LOCALAPPDATA%\Freefall\brain-<port>.token`.
 
+Trust boundary: the token keeps out other users, browsers and anything that
+cannot read your own LocalAppData. It does not keep out a program already
+running as you: that program can read the token file, and if the brain is
+not running it could listen on the port first and receive the token from
+the client. Same-user programs are inside the trust boundary today, as they
+are for most desktop software. Closing that gap needs the brain to prove its
+identity to the client (mutual auth) or a broker with per-session
+credentials; neither is built yet. Live input is still bound by the consent
+prompt, which only a person can answer.
+
+### Consent and live input checks
+
+- The prompt names the exact app (image path and process id). Live input
+  needs exactly one running instance; it is checked again after Yes.
+- Yes counts only if the hooks saw a physical key or button press while the
+  prompt was open and no injected input from another program.
+- While posting, keys go out in slices of at most 16 records; a person's key
+  or click stops the rest at once (the hooks set a flag the input backend
+  reads between slices). Keys need the app in front, and every press or
+  scroll is hit-tested against the app right before it goes out.
+- If Windows blocks releasing a held key, it stays on the held list, so the
+  next stop, takeover or exit tries again.
+
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms
 Shift+Delete and checks other combos for risk, and typed text goes through
