@@ -314,7 +314,7 @@ fn wait_for_task<T: Transport>(
                 _ => {}
             },
             Some(BrainEvent::Error(e)) if ends_task(&e.code) => {
-                return Err(format!("the brain refused the task ({}): {}", e.code, e.message));
+                return Err(format!("the brain ended the task ({}): {}", e.code, e.message));
             }
             _ => {}
         }
@@ -402,7 +402,7 @@ mod tests {
         let outcome = wait_for_task(&mut c, Duration::from_secs(30), || Duration::ZERO);
         assert_eq!(
             outcome,
-            Err("the brain refused the task (dry_run_only): The Demo model runs in dry-run only.".into())
+            Err("the brain ended the task (dry_run_only): The Demo model runs in dry-run only.".into())
         );
         // A task that ended badly is reported with its status as the code.
         assert!(ends_task("stuck") && ends_task("dry_run_only") && ends_task("missing_key"));
