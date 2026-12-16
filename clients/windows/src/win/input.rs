@@ -1,7 +1,8 @@
 //! Input. Background mode: window messages posted to the bound target only
 //! (the window under the point, or the target's focused window), checked
 //! against the target's pid and start time; the pointer never moves.
-//! Drive mode: SendInput records tagged with EVENT_TAG in dwExtraInfo,
+//! Drive mode: SendInput records, each tagged with its own one-time random
+//! tag in dwExtraInfo (`safety::tag_book`),
 //! refused while the user holds a modifier (keys the agent holds aside), kept
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
@@ -25,7 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::probe;
 use crate::background::{self, Msg};
-use crate::keys::{self, EXTRA_INFO, Record};
+use crate::keys::{self, Record};
+use freefall_client_core::safety::tag_book;
 use crate::winlist;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
@@ -143,7 +145,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
     Ok("pid-events")
 }
 
-fn input(r: &Record) -> Option<INPUT> {
+fn input(r: &Record, tag: usize) -> Option<INPUT> {
     Some(match *r {
         Record::Mouse { dx, dy, data, flags } => INPUT {
             r#type: INPUT_MOUSE,
@@ -154,7 +156,7 @@ fn input(r: &Record) -> Option<INPUT> {
                     mouseData: data as u32,
                     dwFlags: MOUSE_EVENT_FLAGS(flags),
                     time: 0,
-                    dwExtraInfo: EXTRA_INFO,
+                    dwExtraInfo: tag,
                 },
             },
         },
@@ -166,7 +168,7 @@ fn input(r: &Record) -> Option<INPUT> {
                     wScan: scan,
                     dwFlags: KEYBD_EVENT_FLAGS(flags),
                     time: 0,
-                    dwExtraInfo: EXTRA_INFO,
+                    dwExtraInfo: tag,
                 },
             },
         },
@@ -176,7 +178,18 @@ fn input(r: &Record) -> Option<INPUT> {
 
 /// One SendInput call; returns how many records Windows accepted.
 fn send(records: &[Record]) -> usize {
-    let inputs: Vec<INPUT> = records.iter().filter_map(input).collect();
+    // A fresh one-time tag per record; with no OS randomness nothing is sent
+    // (0 accepted reads as cut short, and what is held is let go of).
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(records.len());
+    for r in records {
+        if matches!(r, Record::Sleep { .. }) {
+            continue;
+        }
+        let Ok(tag) = tag_book().issue() else {
+            return 0;
+        };
+        inputs.extend(input(r, tag as usize));
+    }
     if inputs.is_empty() {
         return records.len();
     }

@@ -351,15 +351,17 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
         unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
         std::thread::sleep(Duration::from_millis(50));
     };
-    // The agent's own Esc (tagged) twice: ignored.
-    esc(freefall_windows::keys::EXTRA_INFO);
-    esc(freefall_windows::keys::EXTRA_INFO);
+    // The agent's own Esc (one-time tags issued like the input backend's) twice: ignored.
+    let tag = || freefall_client_core::safety::tag_book().issue().unwrap() as usize;
+    esc(tag());
+    esc(tag());
     std::thread::sleep(Duration::from_millis(200));
     let mut a = InputArbiter::new();
     let decisions: Vec<Decision> = monitor.drain().into_iter().map(|e| a.observe(e, true)).collect();
     assert!(!decisions.is_empty(), "the hooks saw nothing");
     assert!(decisions.iter().all(|d| *d == Decision::Ignore), "{decisions:?}");
-    // The same keys untagged (as if the user pressed them): Esc twice stops everything.
+    // The same keys untagged (as if the user pressed them), or replaying a used
+    // tag (another program copying ours): Esc twice stops everything.
     esc(0);
     esc(0);
     std::thread::sleep(Duration::from_millis(200));

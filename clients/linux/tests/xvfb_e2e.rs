@@ -19,7 +19,7 @@ use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CaptureScope, ProcessProbe, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
-use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
+use freefall_client_core::safety::{UserEventKind};
 use freefall_linux::atspi_dbus::DbusSource;
 use freefall_linux::ax::AtspiAx;
 use freefall_linux::monitor::ChannelMonitor;
@@ -187,7 +187,7 @@ fn xvfb_end_to_end() {
         seen.iter().any(|u| u.kind == UserEventKind::KeyDown { escape: true })
     });
     assert!(
-        seen.iter().all(|u| u.tag == EVENT_TAG),
+        seen.iter().all(|u| u.ours),
         "XTest input is tagged as the agent's: {seen:?}"
     );
 

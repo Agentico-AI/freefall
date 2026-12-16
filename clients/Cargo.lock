@@ -481,6 +481,7 @@ name = "freefall-client-core"
 version = "0.2.0"
 dependencies = [
  "freefall-protocol",
+ "getrandom",
  "serde",
  "serde_json",
  "tungstenite",

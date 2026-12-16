@@ -339,7 +339,7 @@ fn escape_twice_nacks_and_stops_every_later_command() {
     while !brain.idle() {}
     let esc = |t| UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
-        tag: 0,
+        ours: false,
         t,
     };
     assert_eq!(c.on_user_event(esc(1.0)).unwrap(), Decision::Ignore);
@@ -605,14 +605,14 @@ fn monitor(polls: Vec<Vec<UserEvent>>) -> Box<dyn FnMut() -> Vec<UserEvent>> {
 
 const CLICK: UserEvent = UserEvent {
     kind: UserEventKind::MouseDown,
-    tag: 0,
+    ours: false,
     t: 1.0,
 };
 
 fn esc(t: f64) -> UserEvent {
     UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
-        tag: 0,
+        ours: false,
         t,
     }
 }

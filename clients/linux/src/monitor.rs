@@ -3,8 +3,9 @@
 //!
 //! X11: XInput2 raw events on the root window (every key, button and motion,
 //! whatever window has focus). Events from an XTest device are the agent's
-//! own (drive mode posts through XTest), so they carry `EVENT_TAG` and the
-//! arbiter ignores them.
+//! own (drive mode posts through XTest), so they are marked `ours` and the
+//! arbiter ignores them. (Any XTest client counts as the agent here; the
+//! Windows client uses one-time tags instead.)
 //!
 //! Wayland: a client can not see global keys. The GlobalShortcuts portal
 //! binds a stop shortcut the user confirms in the compositor; any activation
@@ -15,7 +16,7 @@
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Instant;
 
-use freefall_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
+use freefall_client_core::safety::{UserEvent, UserEventKind};
 
 /// XInput2 raw event types (XI2.h).
 pub const XI_RAW_KEY_PRESS: u16 = 13;
@@ -39,8 +40,8 @@ pub fn from_raw(evtype: u16, detail: u32, sourceid: u16, escape: &[u32], xtest: 
         XI_RAW_MOTION => UserEventKind::MouseMove,
         _ => return None,
     };
-    let tag = if xtest.contains(&sourceid) { EVENT_TAG } else { 0 };
-    Some(UserEvent { kind, tag, t })
+    let ours = xtest.contains(&sourceid);
+    Some(UserEvent { kind, ours, t })
 }
 
 /// XTest devices are named "Virtual core XTEST pointer" / "... keyboard".
@@ -83,7 +84,7 @@ pub fn bound_trigger(shortcuts: &[(String, String)]) -> Result<String, String> {
 pub fn stop_events(t: f64) -> [UserEvent; 2] {
     let esc = UserEvent {
         kind: UserEventKind::KeyDown { escape: true },
-        tag: 0,
+        ours: false,
         t,
     };
     [esc, esc]
@@ -158,9 +159,9 @@ mod tests {
     fn raw_events_map_and_xtest_is_tagged() {
         let esc = [9];
         let key = from_raw(XI_RAW_KEY_PRESS, 9, 3, &esc, &[4, 5], 1.0).unwrap();
-        assert_eq!((key.kind, key.tag), (UserEventKind::KeyDown { escape: true }, 0));
+        assert_eq!((key.kind, key.ours), (UserEventKind::KeyDown { escape: true }, false));
         let ours = from_raw(XI_RAW_KEY_PRESS, 9, 5, &esc, &[4, 5], 1.0).unwrap();
-        assert_eq!(ours.tag, EVENT_TAG);
+        assert!(ours.ours);
         assert_eq!(
             from_raw(XI_RAW_KEY_PRESS, 38, 3, &esc, &[], 1.0).unwrap().kind,
             UserEventKind::KeyDown { escape: false }
@@ -199,7 +200,7 @@ mod tests {
         assert!(!kills(
             &[UserEvent {
                 kind: UserEventKind::KeyDown { escape: true },
-                tag: 0,
+                ours: false,
                 t: 99.0
             }],
             &mut a
