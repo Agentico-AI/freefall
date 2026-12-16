@@ -117,6 +117,13 @@ pub const FAKE_TARGET: TargetBinding = TargetBinding {
 };
 const TASK_TIMEOUT: &str = "timed out before the task ended";
 
+/// Brain errors after which the task can never run, so the client says why
+/// at once instead of waiting out the budget: the scripted Demo model asked to
+/// drive or act (`dry_run_only`), a provider with no key, or a crashed task.
+fn ends_task(code: &str) -> bool {
+    matches!(code, "dry_run_only" | "missing_key" | "task")
+}
+
 /// The binaries' exit code for a run: 0 when the task finished (or there was
 /// no task, only a connection check), 1 with the reason on stderr otherwise.
 /// Lines already went to stdout, so a failed task still shows its results.
@@ -296,12 +303,16 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
-        if let Some(BrainEvent::TaskUpdated(t)) = event {
-            match t.state.as_str() {
+        match &event {
+            Some(BrainEvent::TaskUpdated(t)) => match t.state.as_str() {
                 "done" => return Ok(()),
                 "stopped" => return Err("task stopped".into()),
                 _ => {}
+            },
+            Some(BrainEvent::Error(e)) if ends_task(&e.code) => {
+                return Err(format!("the brain refused the task ({}): {}", e.code, e.message));
             }
+            _ => {}
         }
         // A read can cross both the refresh interval and the task timeout.
         let now = elapsed();
@@ -367,6 +378,33 @@ mod tests {
     }
 
     #[test]
+    fn a_brain_refusal_ends_the_run_with_its_reason() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let (transport, mut brain) = mem_pair();
+        let (backends, _h) = fakes::backends(Some(FAKE_TARGET));
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        let refusal = json!({"code": "dry_run_only", "message": "The Demo model runs in dry-run only."});
+        brain
+            .send_text(encode(ev::ERROR, Some("s_1"), 1.0, 2, &refusal))
+            .unwrap();
+        let outcome = wait_for_task(&mut c, Duration::from_secs(30), || Duration::ZERO);
+        assert_eq!(
+            outcome,
+            Err("the brain refused the task (dry_run_only): The Demo model runs in dry-run only.".into())
+        );
+        // A passing error (no speech heard) does not end the task.
+        assert!(!ends_task("audio"));
+    }
+
+    #[test]
     fn dry_run_is_the_default_and_drive_is_refused() {
         let a = parse_args(&s(&["--fake", "--text", "hi"])).unwrap();
         assert_eq!(
@@ -379,10 +417,23 @@ mod tests {
             parse_args(&s(&["--mode", "drive", "--allow-live-input"])).is_err(),
             "live input is one app only"
         );
-        assert!(parse_args(&s(&["--mode", "background", "--private", "notepad"])).is_err(), "background is live too");
+        assert!(
+            parse_args(&s(&["--mode", "background", "--private", "notepad"])).is_err(),
+            "background is live too"
+        );
         let a = parse_args(&s(&["--mode", "drive", "--allow-live-input", "--private", "notepad"])).unwrap();
         assert!(!a.drive_consent, "no flag gives consent");
-        assert!(parse_args(&s(&["--fake", "--mode", "drive", "--allow-live-input", "--private", "x"])).is_err());
+        assert!(
+            parse_args(&s(&[
+                "--fake",
+                "--mode",
+                "drive",
+                "--allow-live-input",
+                "--private",
+                "x"
+            ]))
+            .is_err()
+        );
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--token-file", "no/such/file"])).is_err());
