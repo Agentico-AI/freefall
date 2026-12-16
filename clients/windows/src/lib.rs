@@ -109,6 +109,11 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     }
     let a = &a;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
+    if a.mode == freefall_client_core::protocol::Mode::Drive
+        && let Some(t) = target
+    {
+        win::input::bring_to_front(t)?;
+    }
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
     let live = !a.mode.posts_nothing();

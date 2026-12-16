@@ -46,6 +46,30 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
 
+/// Drive mode, right after a person said yes in the consent prompt (our
+/// process then holds the foreground, so Windows lets it hand it on): put the
+/// bound app's topmost window in front, so typing goes to it. Never used for
+/// any other window.
+pub fn bring_to_front(target: TargetBinding) -> Result<(), String> {
+    let windows = probe::windows();
+    let top = winlist::paint_order(&windows, target)
+        .last()
+        .map(|(h, _)| probe::hwnd(*h))
+        .ok_or("no visible window of the target app")?;
+    if !owned_by(top, target) {
+        return Err("off_target_window".into());
+    }
+    // SAFETY: a window of the bound target, checked above.
+    let ok = unsafe { windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(top) }.as_bool();
+    std::thread::sleep(Duration::from_millis(150));
+    // SAFETY: a plain read.
+    if ok && owned_by(unsafe { GetForegroundWindow() }, target) {
+        Ok(())
+    } else {
+        Err("could not bring the target app to the front; click it once, then start again".into())
+    }
+}
+
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the

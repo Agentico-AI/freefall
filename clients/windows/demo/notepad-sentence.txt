@@ -1,0 +1,3 @@
+say "Typing one sentence into Notepad, nothing else."
+type "Hello from Freefall on Windows."
+done "typed one sentence in Notepad"
