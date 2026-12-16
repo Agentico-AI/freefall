@@ -24,6 +24,7 @@
 //! The `win` module only calls the Windows APIs and is compiled on Windows
 //! (checked from a Mac with `make check-windows`).
 
+pub mod app;
 pub mod background;
 pub mod frame;
 pub mod hooks;
@@ -122,13 +123,19 @@ pub fn main() -> i32 {
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
         eprintln!("{}", disclosure(&a));
-        real(&a, print)
+        real(&a, print, None)
     };
     runner::exit_code(result)
 }
 
+/// A Stop request from the app's own button: seen like Esc twice.
+pub type StopFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+/// One run with the real Windows backends: the command line's `--mode` run
+/// and the app's Start button both come here. `stop`, when set, stops the
+/// run exactly as Esc pressed twice does.
 #[cfg(windows)]
-fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+pub fn real(a: &Args, output: impl FnMut(String), stop: Option<StopFlag>) -> Result<(), String> {
     use freefall_client_core::protocol::Mode;
     trace("init");
     win::init()?;
@@ -182,7 +189,16 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
-        user_events: Box::new(move || monitor.drain()),
+        user_events: Box::new(move || {
+            let mut events = monitor.drain();
+            if stop
+                .as_ref()
+                .is_some_and(|s| s.swap(false, std::sync::atomic::Ordering::SeqCst))
+            {
+                events.extend(win::monitor::stop_events());
+            }
+            events
+        }),
         overlay: overlay.as_ref().map(|o| dwell(o.sink(), live)),
     };
     trace("connecting to the brain");
@@ -195,7 +211,7 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
+pub fn real(_: &Args, _: impl FnMut(String), _: Option<StopFlag>) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),

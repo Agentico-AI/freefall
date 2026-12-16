@@ -388,6 +388,27 @@ mod tests {
     }
 
     #[test]
+    fn the_picker_lists_each_visible_app_once_without_itself() {
+        let w = |pid, on_screen| WindowInfo {
+            owner: TargetBinding { pid, start_time: 1 },
+            rect: [0.0, 0.0, 1.0, 1.0],
+            on_screen,
+        };
+        let list = vec![(1, w(1, true)), (2, w(2, true)), (3, w(1, true)), (4, w(3, false)), (5, w(4, true)), (6, w(5, true))];
+        let image = |pid: u32| {
+            Some(match pid {
+                1 => r"C:\Windows\notepad.exe",
+                2 => r"C:\Apps\Code.exe",
+                3 => r"C:\hidden.exe",
+                4 => r"C:\Windows\System32\ApplicationFrameHost.exe",
+                _ => r"C:\me\freefall-app.exe",
+            }
+            .to_string())
+        };
+        assert_eq!(app_names(&list, &image, 5), vec!["Code", "notepad"]);
+    }
+
+    #[test]
     fn finds_the_target_by_executable_name() {
         assert!(exe_matches(r"C:\Windows\System32\notepad.exe", "Notepad"));
         assert!(exe_matches(r"C:\x\freefall-fixture.exe", "freefall-fixture.exe"));
@@ -411,6 +432,24 @@ mod tests {
         assert_eq!(find_target(&list, "notepad", &image).unwrap(), a);
         assert!(find_target(&list, "word", &image).is_err());
     }
+}
+
+/// The apps with a visible window, by exe name without `.exe`, for the app's
+/// picker: sorted, each once, without this process or the Store frame host.
+pub fn app_names(windows: &[(isize, WindowInfo)], image: &dyn Fn(u32) -> Option<String>, own_pid: u32) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (_, w) in windows.iter().filter(|(_, w)| w.on_screen && w.owner.pid != own_pid) {
+        let Some(path) = image(w.owner.pid).filter(|p| !is_frame_host_image(p)) else {
+            continue;
+        };
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(&path);
+        let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
+        if !stem.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(stem)) {
+            names.push(stem.to_string());
+        }
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    names
 }
 
 #[cfg(test)]

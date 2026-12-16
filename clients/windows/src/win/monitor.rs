@@ -53,6 +53,11 @@ fn now() -> f64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
+/// Esc pressed twice, now: what the app's Stop button sends to the session.
+pub fn stop_events() -> [UserEvent; 2] {
+    hooks::hooks_lost(now())
+}
+
 fn forward(e: Option<UserEvent>) {
     if let (Some(e), Some(sink)) = (e, SINK.get())
         && let Ok(guard) = sink.lock()

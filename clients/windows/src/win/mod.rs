@@ -1,9 +1,12 @@
 //! The real Windows backends. Compiled on Windows only; every decision they
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
+pub mod app;
 pub mod ax;
+pub mod brain;
 pub mod capture;
 pub mod consent;
+pub mod creds;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
@@ -52,4 +55,9 @@ pub fn backends(target: Option<TargetBinding>, background: bool) -> Result<Backe
         input: Box::new(input::WinInput::default()),
         probe: Box::new(probe::WinProbe),
     })
+}
+
+/// The apps with a visible window, for the app's picker.
+pub fn app_names() -> Vec<String> {
+    winlist::app_names(&probe::windows(), &probe::image_path, std::process::id())
 }

@@ -33,6 +33,36 @@ session:
 $env:CARGO_TARGET_DIR = "C:\ft"
 ```
 
+## The app
+
+`freefall-app` is Freefall as a Windows app: a window and a tray icon, with
+no console. It starts the brain itself (`.venv\Scripts\python.exe -m
+freefall serve` on 127.0.0.1, hidden, tied to the app by a job object so it
+ends when the app ends) and runs each task through the same client as the
+command line, so the consent prompt, the overlay, Esc twice and the safety
+gate are the same.
+
+- **The window:** what to do, the one app Freefall may see and use (Private
+  mode, always), Dry run or Live, Start and Stop, and what happened. Closing
+  the window keeps Freefall in the tray; right-click the icon to quit.
+- **Settings:** the model (Claude Sonnet 5.5, Claude Opus 5.5, or Demo) and
+  the Anthropic key. The key is kept in Windows Credential Manager
+  (`Freefall/anthropic`, this user, this PC) and given only to the brain
+  process, in its environment. Every other vendor's key is removed from the
+  brain's environment. Without a key the brain runs the Demo model, which only
+  plans (dry run).
+- **Live** is Drive mode in Private mode with `--allow-live-input`, and still
+  asks in the consent prompt every run.
+- **Files:** `%LOCALAPPDATA%\Freefall\settings.txt` (model, mode, app, brain
+  folder; never a key) and `brain.log` (the brain's output, keys scrubbed).
+- **The brain folder** is found next to the app's exe or at
+  `%USERPROFILE%\freefall-windows`, and must hold `.venv` and
+  `src\freefall`. The app never uses a brain it did not start: if something
+  already listens on port 8765, it says so and waits for you to close it.
+
+Not there yet: voice (hold a key and speak), an installer, start with Windows,
+and its own icon.
+
 ## What each part does
 
 | Part | Windows API | Decisions (tested on any OS) |
