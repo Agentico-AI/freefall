@@ -165,7 +165,7 @@ fn save_settings(s: &Settings) {
 
 /// Is a key saved for this variable (`OPENROUTER_API_KEY`, ...)?
 fn saved(key_env: &str) -> bool {
-    matches!(creds::read(&app::credential(key_env)), Ok(Some(_)))
+    creds::key(key_env).is_some()
 }
 
 fn repo(s: &Settings) -> Option<PathBuf> {
@@ -615,7 +615,7 @@ fn start_brain() {
         let spec = settings.spec(&saved);
         let keys: Vec<(&'static str, String)> = app::brain_keys(&spec)
             .into_iter()
-            .filter_map(|env| creds::read(&app::credential(env)).ok().flatten().map(|v| (env, v)))
+            .filter_map(|env| creds::key(env).map(|v| (env, v)))
             .collect();
         match Brain::start(&repo, &spec, &keys) {
             Ok(b) => post(UiMsg::BrainUp(Box::new(b))),

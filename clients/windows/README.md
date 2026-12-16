@@ -49,7 +49,9 @@ gate are the same.
   default, `google/gemini-3.1-flash-lite`), OpenAI, Anthropic, Gemini,
   DeepSeek or Demo, with an editable model name, and an API key per vendor.
   Keys are kept in Windows Credential Manager (`Freefall/<VARIABLE>`, such as
-  `Freefall/OPENROUTER_API_KEY`; this user, this PC). The brain gets only the
+  `Freefall/OPENROUTER_API_KEY`; this user, this PC). A key already set as a
+  user or system environment variable (`OPENROUTER_API_KEY`, ...) is used
+  when Credential Manager has none. The brain gets only the
   planner's key and the OpenAI key, in its environment; every other key
   variable is removed from it. Without the planner's key the brain runs the
   Demo model, which only plans (dry run).
