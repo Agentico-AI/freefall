@@ -15,6 +15,9 @@ use freefall_client_core::protocol::BrainEvent;
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 
+/// The token the test brain is started with (FREEFALL_BRAIN_TOKEN).
+const TEST_TOKEN: &str = "freefall-test-token-0123456789abcdefghij";
+
 struct Brain(Child);
 
 impl Drop for Brain {
@@ -38,6 +41,7 @@ fn brain() -> Option<(Brain, String)> {
         .arg("--data-dir")
         .arg(&data)
         .current_dir(&root)
+        .env("FREEFALL_BRAIN_TOKEN", TEST_TOKEN)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -65,7 +69,7 @@ fn the_brain_plans_ctrl_for_the_windows_client() {
     let (backends, h) = fakes::backends(None);
     let cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
     assert_eq!(cfg.platform.as_deref(), Some("windows"));
-    let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+    let t = WsTransport::connect_with_token(&url, TEST_TOKEN, Duration::from_secs(5)).unwrap();
     let mut c = Client::new(cfg, t, backends);
     c.start(Duration::from_secs(5)).unwrap();
     c.capture_once().unwrap();

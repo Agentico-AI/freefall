@@ -27,6 +27,9 @@ use freefall_linux::proc::ProcProbe;
 use freefall_linux::x11::{X11, X11Capture, XTestInput, start_monitor};
 use serde_json::Value;
 
+/// The token the test brain is started with (FREEFALL_BRAIN_TOKEN).
+const TEST_TOKEN: &str = "freefall-test-token-0123456789abcdefghij";
+
 fn enabled() -> bool {
     if std::env::var("FREEFALL_LINUX_E2E").as_deref() == Ok("1") {
         return true;
@@ -201,6 +204,7 @@ fn xvfb_end_to_end() {
             .arg(root.join("clients/scripts/fake_brain.py"))
             .arg("--data-dir")
             .arg(&data)
+            .env("FREEFALL_BRAIN_TOKEN", TEST_TOKEN)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -223,6 +227,7 @@ fn xvfb_end_to_end() {
             private: Some("freefall-fixture".into()),
             fake: false,
             seconds: 20,
+            token: Some(freefall_client_core::runner::Token(TEST_TOKEN.into())),
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();

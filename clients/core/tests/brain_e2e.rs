@@ -17,6 +17,9 @@ use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 
+/// The token the test brain is started with (FREEFALL_BRAIN_TOKEN).
+const TEST_TOKEN: &str = "freefall-test-token-0123456789abcdefghij";
+
 const APP: TargetBinding = TargetBinding {
     pid: 4242,
     start_time: 1,
@@ -60,6 +63,7 @@ fn brain() -> Option<FakeBrain> {
         .arg("--data-dir")
         .arg(&data)
         .current_dir(&root)
+        .env("FREEFALL_BRAIN_TOKEN", TEST_TOKEN)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -106,7 +110,7 @@ fn run_demo(c: &mut Client<WsTransport>) {
 fn dry_run_demo_with_the_real_brain_posts_nothing() {
     let Some(b) = brain() else { return };
     let (backends, h) = fakes::backends(None);
-    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let t = WsTransport::connect_with_token(&b.url, TEST_TOKEN, Duration::from_secs(5)).unwrap();
     let mut c = Client::new(ClientConfig::new("freefall-test/0.1"), t, backends);
     let created = c.start(Duration::from_secs(5)).unwrap();
     assert_eq!(created.brain, "freefall/0.2");
@@ -130,6 +134,7 @@ fn runner_distinguishes_a_connection_check_from_an_unfinished_request() {
 
     let Some(b) = brain() else { return };
     let mut args = parse_args(&["--fake".into(), "--brain".into(), b.url.clone()]).unwrap();
+    args.token = Some(freefall_client_core::runner::Token(TEST_TOKEN.into()));
     let request = |args: &Args| run("freefall-test/0.1", args, fakes::backends(None).0);
     args.seconds = 0;
     assert!(request(&args).is_ok());
@@ -151,6 +156,7 @@ fn runner_takes_the_largest_seconds_without_overflowing() {
         .map(|s| s.to_string())
         .collect();
     let mut a = freefall_client_core::runner::parse_args(&args).unwrap();
+    a.token = Some(freefall_client_core::runner::Token(TEST_TOKEN.into()));
     a.seconds = u64::MAX;
     let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
@@ -171,7 +177,8 @@ fn the_binaries_runner_finishes_the_demo() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let mut a = freefall_client_core::runner::parse_args(&args).unwrap();
+    a.token = Some(freefall_client_core::runner::Token(TEST_TOKEN.into()));
     let out = freefall_client_core::runner::run("freefall-test/0.1", &a, fakes::backends(None).0).unwrap();
     assert!(out[0].starts_with("session s_"), "{out:?}");
     assert!(out.iter().any(|l| l.starts_with("say: ")), "{out:?}");
@@ -196,7 +203,8 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let a = freefall_client_core::runner::parse_args(&args).unwrap();
+    let mut a = freefall_client_core::runner::parse_args(&args).unwrap();
+    a.token = Some(freefall_client_core::runner::Token(TEST_TOKEN.into()));
     // The user presses Esc twice on the monitor's second poll.
     let mut polls = 0;
     let esc = |t| freefall_client_core::safety::UserEvent {
@@ -248,7 +256,7 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     // demo clicks the text field under (640, 360) and types a phrase with
     // spaces: the click names the focus (a "field"), so nothing asks.
     assert_eq!(cfg.confirm, ConfirmPolicy::Deny);
-    let t = WsTransport::connect(&b.url, Duration::from_secs(5)).unwrap();
+    let t = WsTransport::connect_with_token(&b.url, TEST_TOKEN, Duration::from_secs(5)).unwrap();
     let mut c = Client::new(cfg, t, backends);
     c.start(Duration::from_secs(5)).unwrap();
     run_demo(&mut c);
@@ -259,4 +267,12 @@ fn private_background_demo_with_the_real_brain_stays_on_the_target() {
     assert!(posted.iter().all(|(m, _)| *m == Mode::Background));
     assert!(h.ax_reads.borrow().iter().all(|r| *r == APP));
     assert!(!c.log.iter().any(|l| l.starts_with("brain error")), "{:?}", c.log);
+}
+
+#[test]
+fn the_real_brain_refuses_a_client_without_its_token() {
+    let Some(b) = brain() else { return };
+    let wrong = "x".repeat(40);
+    let err = WsTransport::connect_with_token(&b.url, &wrong, Duration::from_secs(5)).err().unwrap();
+    assert!(err.contains("refused this client's token"), "{err}");
 }

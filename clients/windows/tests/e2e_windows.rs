@@ -26,6 +26,9 @@ use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_windows::{CLIENT_NAME, win};
 
+/// The token the test brain is started with (FREEFALL_BRAIN_TOKEN).
+const TEST_TOKEN: &str = "freefall-test-token-0123456789abcdefghij";
+
 const SECRET: &str = "fixture-secret-7f3a";
 
 fn enabled() -> bool {
@@ -78,6 +81,7 @@ fn brain(script: &PathBuf) -> Option<(Proc, String)> {
         .arg(&data)
         .current_dir(&root)
         .env("FREEFALL_FAKE_SCRIPT_FILE", script)
+        .env("FREEFALL_BRAIN_TOKEN", TEST_TOKEN)
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY")
@@ -225,7 +229,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         name: "freefall-fixture".into(),
     };
     assert_eq!(cfg.platform.as_deref(), Some("windows"));
-    let t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+    let t = WsTransport::connect_with_token(&url, TEST_TOKEN, Duration::from_secs(5)).unwrap();
     let mut c = Client::new(cfg, t, b);
     c.start(Duration::from_secs(10)).unwrap();
     assert!(c.capture_once().unwrap(), "first Private-mode frame: {:?}", c.log);

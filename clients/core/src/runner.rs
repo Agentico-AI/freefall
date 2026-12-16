@@ -3,6 +3,7 @@
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
+//!                  [--token-file PATH]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
@@ -17,7 +18,17 @@ use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
 use crate::session::{Client, ClientConfig, UserMonitor};
-use crate::transport::{Transport, WsTransport};
+use crate::transport::{Transport, WsTransport, valid_token};
+
+/// The brain token, kept out of `Debug` output.
+#[derive(Clone, PartialEq)]
+pub struct Token(pub String);
+
+impl std::fmt::Debug for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token([redacted])")
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -27,6 +38,8 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// None: `FREEFALL_BRAIN_TOKEN`, else the brain's token file.
+    pub token: Option<Token>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +50,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        token: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -48,6 +62,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--token-file" => {
+                let path = value()?;
+                let t = std::fs::read_to_string(&path).map_err(|_| format!("cannot read the token file {path}"))?;
+                let t = t.trim().to_string();
+                if !valid_token(&t) {
+                    return Err(format!("the token file {path} does not hold a valid brain token"));
+                }
+                a.token = Some(Token(t));
+            }
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -69,8 +92,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str =
-    "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--token-file PATH]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -185,7 +207,10 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
-    let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
+    let t = match &a.token {
+        Some(Token(token)) => WsTransport::connect_with_token(&a.brain, token, Duration::from_secs(5))?,
+        None => WsTransport::connect(&a.brain, Duration::from_secs(5))?,
+    };
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
@@ -326,6 +351,9 @@ mod tests {
         assert!(parse_args(&s(&["--mode", "drive"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
+        assert!(parse_args(&s(&["--token-file", "no/such/file"])).is_err());
+        let t = Token("t".repeat(40));
+        assert_eq!(format!("{t:?}"), "Token([redacted])", "the token never shows in Debug");
         assert_eq!(
             parse_args(&s(&["--mode", "background", "--private", "FixtureApp"]))
                 .unwrap()
