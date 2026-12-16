@@ -3,13 +3,20 @@
 //! ```text
 //! freefall-windows --fake [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
 //!                  [--mode dry-run|background|drive] [--private NAME] [--seconds N]
-//!                  [--token-file PATH]
+//!                  [--token-file PATH] [--allow-live-input]
 //! ```
 //!
 //! Dry-run is the default. `--fake` uses the fake backends (fixture frame,
 //! scripted accessibility tree, input recorder): nothing on this machine is
 //! captured or touched. Without `--fake` the OS backends are used once they
 //! exist. A headless client denies every confirmation.
+//!
+//! Live input (background or drive with the OS backends) is off unless all of
+//! these hold: `--allow-live-input`, `--private APP` (one app, never the full
+//! screen), and the OS client's own consent prompt answered yes by a person
+//! for this run ([`Args::drive_consent`], set only by the OS layer, never by a
+//! flag). The brain still asks before risky actions and this client denies
+//! those asks.
 
 use std::time::{Duration, Instant};
 
@@ -40,6 +47,11 @@ pub struct Args {
     pub seconds: u64,
     /// None: `FREEFALL_BRAIN_TOKEN`, else the brain's token file.
     pub token: Option<Token>,
+    /// `--allow-live-input`: live modes may be asked for (still needs consent).
+    pub allow_live: bool,
+    /// A person said yes to live input for this run in the OS client's own
+    /// prompt. No flag sets this.
+    pub drive_consent: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -51,6 +63,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         fake: false,
         seconds: 30,
         token: None,
+        allow_live: false,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -62,6 +76,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--private" => a.private = Some(value()?),
             "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
             "--fake" => a.fake = true,
+            "--allow-live-input" => a.allow_live = true,
             "--token-file" => {
                 let path = value()?;
                 let t = std::fs::read_to_string(&path).map_err(|_| format!("cannot read the token file {path}"))?;
@@ -75,16 +90,17 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
-    // TODO(drive): drive stays refused until (1) a consent flow exists and
-    // (2) the drive fixes from the #55 review have run on a real Windows
-    // desktop: held keys left out of the modifier guard and released on Esc
-    // twice, takeover, a cut-short SendInput and exit (plan::Held,
-    // Input::release_all, Client's Drop); takeover firing while a batch runs
-    // (Client::poll_user before every command); drive points and keys
-    // refused outside the target in Private mode (keys::require_on_target).
-    // All are built and tested with fakes; none has run on Windows yet.
-    if a.mode == Mode::Drive {
-        return Err("drive mode needs the app's consent flow, which this headless client does not have".into());
+    // Live input, real backends: opt-in, one app only. The consent prompt
+    // comes later, from the OS layer (`drive_consent`).
+    let live_real = !a.fake && matches!(a.mode, Mode::Drive | Mode::Background);
+    if live_real && !a.allow_live {
+        return Err("live input is off: add --allow-live-input (a consent prompt still asks first)".into());
+    }
+    if live_real && a.private.is_none() {
+        return Err("live input needs --private APP: Freefall acts in one app only".into());
+    }
+    if a.fake && a.mode == Mode::Drive {
+        return Err("drive mode runs with the real backends only".into());
     }
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
@@ -92,7 +108,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME] [--seconds N] [--token-file PATH]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|guide|background|drive] [--private NAME] [--seconds N] [--token-file PATH] [--allow-live-input]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -192,6 +208,10 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    if a.mode == Mode::Drive && !a.drive_consent {
+        return Err("drive mode needs a person's yes in the consent prompt".into());
+    }
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -354,14 +374,22 @@ mod tests {
             (Mode::DryRun, true, DEFAULT_BRAIN_URL)
         );
         assert!(parse_args(&s(&["--text", "  "])).is_err());
-        assert!(parse_args(&s(&["--mode", "drive"])).is_err());
+        assert!(parse_args(&s(&["--mode", "drive"])).is_err(), "no --allow-live-input");
+        assert!(
+            parse_args(&s(&["--mode", "drive", "--allow-live-input"])).is_err(),
+            "live input is one app only"
+        );
+        assert!(parse_args(&s(&["--mode", "background", "--private", "notepad"])).is_err(), "background is live too");
+        let a = parse_args(&s(&["--mode", "drive", "--allow-live-input", "--private", "notepad"])).unwrap();
+        assert!(!a.drive_consent, "no flag gives consent");
+        assert!(parse_args(&s(&["--fake", "--mode", "drive", "--allow-live-input", "--private", "x"])).is_err());
         assert!(parse_args(&s(&["--mode"])).is_err());
         assert!(parse_args(&s(&["--bogus"])).is_err());
         assert!(parse_args(&s(&["--token-file", "no/such/file"])).is_err());
         let t = Token("t".repeat(40));
         assert_eq!(format!("{t:?}"), "Token([redacted])", "the token never shows in Debug");
         assert_eq!(
-            parse_args(&s(&["--mode", "background", "--private", "FixtureApp"]))
+            parse_args(&s(&["--fake", "--mode", "background", "--private", "FixtureApp"]))
                 .unwrap()
                 .private
                 .as_deref(),

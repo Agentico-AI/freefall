@@ -256,12 +256,27 @@ impl WinInput {
             )?;
         }
         let (screen, layout) = screen_and_layout();
+        // Keys are checked again before every SendInput chunk (a batch is
+        // split at its waits): if the target lost the foreground in between,
+        // no more keys go out; 0 accepted reads as cut short and held input is
+        // let go of. Pointer records were hit-tested against the target above.
+        let mut guarded = |records: &[Record]| {
+            let has_keys = records.iter().any(|r| matches!(r, Record::Key { .. }));
+            // SAFETY: a plain read; the window is checked against the target.
+            if let Some(t) = target
+                && has_keys
+                && !owned_by(unsafe { GetForegroundWindow() }, t)
+            {
+                return 0;
+            }
+            send(records)
+        };
         keys::drive(
             events,
             screen,
             &layout_fn(layout),
             &mut self.held,
-            &mut send,
+            &mut guarded,
             &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
         )?;
         Ok("hid-events")

@@ -6,7 +6,8 @@ WebSocket like the macOS app does.
 
 ```
 freefall-windows [--brain ws://127.0.0.1:8765/v1/session] [--text "..."]
-                 [--mode dry-run|background|guide] [--private APP] [--seconds N]
+                 [--mode dry-run|guide|background|drive] [--private APP] [--seconds N]
+                 [--token-file PATH] [--allow-live-input]
 freefall-windows --fake ...      # fake backends, any OS: nothing captured or touched
 ```
 
@@ -56,11 +57,39 @@ has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the
 terminal running `freefall-windows`. The client says so before the first frame.
 
-Drive mode needs a consent UI the headless binary does not have, so
-`freefall-windows` refuses `--mode drive` today (TODO in
-`clients/core/src/runner.rs`). The drive fixes above are tested with fakes on
-any OS and, on the Windows runner, by `tests/e2e_windows.rs`; none has run on
-a real desktop yet.
+Live input is off by default. Background and drive (real backends) need
+all three of: `--allow-live-input`, `--private APP` (one app, never the full
+screen), and a Yes in the consent prompt the client shows before anything is
+posted (system-modal, No by default, No after 60 seconds with no answer). No
+flag can stand in for the prompt. In drive mode, keys are re-checked before
+every SendInput chunk: if the app is no longer in front, no more keys go out
+and anything held is let go of. The brain still asks before risky steps
+(send, delete, pay, post and the like), and this headless client answers No.
+
+### Input tags
+
+Every SendInput record carries its own random 64-bit tag in `dwExtraInfo`
+(`core::safety::TagBook`). The hooks count an event as the agent's only when
+Windows flags it injected (`LLKHF_INJECTED`, `LLMHF_INJECTED`) and its tag is
+one the agent issued and has not seen yet; the tag is then used up. Another
+program that copies a tag it saw onto its own injected input gets counted as
+the user, so it cannot hide from takeover or Esc twice.
+
+### Overlay
+
+While a run lasts, a banner at the top of the primary monitor says whether
+this is a dry run or live, what is next, and "Esc twice to stop". A ring
+around the next target shows where it would act (dry run, azure) or is about
+to act (live, orange). Labels never show typed text, only its length. Both
+windows are click-through, never take focus, and are left out of screen
+capture, so the brain never sees them. The ring's window region excludes its
+inside, so the target stays clickable.
+
+### Brain token
+
+The client sends `Authorization: Bearer <token>` on the WebSocket handshake.
+The token is `FREEFALL_BRAIN_TOKEN` if set, else `--token-file`, else the file
+the brain writes when it starts, `%LOCALAPPDATA%\Freefall\brain-<port>.token`.
 
 The session sends `platform: "windows"` in `session.create`, so the brain plans
 ctrl shortcuts (`cmd` is the Windows key there), the safety gate confirms

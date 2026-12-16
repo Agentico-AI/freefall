@@ -55,6 +55,25 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
+/// How long the consent prompt waits for a person before it counts as No.
+pub const CONSENT_TIMEOUT_S: u64 = 60;
+
+/// The consent prompt for live input, shown before anything is posted.
+pub fn consent_text(a: &Args) -> String {
+    let app = a.private.as_deref().unwrap_or("?");
+    let how = match a.mode {
+        freefall_client_core::protocol::Mode::Drive => "move your mouse pointer and type with your keyboard",
+        _ => "send clicks and keys to it in the background",
+    };
+    format!(
+        "Freefall wants to {how} in {app} only, for this run (at most {} seconds).\n\n\
+         It refuses anything outside {app}, and it refuses risky steps such as send, delete, pay or post.\n\
+         Press Esc twice at any time to stop everything. Touching your mouse or keyboard pauses it.\n\n\
+         Allow live input for this run? If nobody answers in {CONSENT_TIMEOUT_S} seconds, the answer is No.",
+        a.seconds
+    )
+}
+
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Windows backends (Windows only).
 pub fn main() -> i32 {
@@ -80,6 +99,15 @@ pub fn main() -> i32 {
 #[cfg(windows)]
 fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
+    let mut a = a.clone();
+    if !a.mode.posts_nothing() {
+        // parse_args already required --allow-live-input and --private.
+        if !win::consent::ask(&consent_text(&a), CONSENT_TIMEOUT_S) {
+            return Err("live input was not allowed in the consent prompt".into());
+        }
+        a.drive_consent = true;
+    }
+    let a = &a;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
@@ -124,6 +152,19 @@ mod tests {
         );
         let private = runner::parse_args(&["--private".to_string(), "notepad".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of notepad"));
+    }
+
+    #[test]
+    fn the_consent_prompt_names_the_app_the_limits_and_the_stop() {
+        let a: Vec<String> = ["--mode", "drive", "--allow-live-input", "--private", "notepad", "--seconds", "45"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let t = consent_text(&runner::parse_args(&a).unwrap());
+        assert!(t.contains("in notepad only") && t.contains("45 seconds"), "{t}");
+        assert!(t.contains("Esc twice") && t.contains("pauses"));
+        assert!(t.contains("risky steps"));
+        assert!(t.contains("the answer is No"));
     }
 
     #[test]
